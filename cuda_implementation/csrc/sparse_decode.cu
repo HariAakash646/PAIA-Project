@@ -18,6 +18,8 @@
 constexpr int THREADS =
     128; // TWEAK: threads per block = output columns per block
 
+constexpr int TILE_K = 128;
+
 template <typename index_t>
 __global__ void sparse_decode_kernel(const index_t *__restrict__ idx,
                                      const float *__restrict__ vals,
@@ -25,18 +27,31 @@ __global__ void sparse_decode_kernel(const index_t *__restrict__ idx,
                                      float *__restrict__ out, int K, int D) {
   const int64_t b = blockIdx.x;
   const int d = blockIdx.y * blockDim.x + threadIdx.x;
-  if (d >= D)
-    return;
+
+  //   if (d >= D)
+  //     return;
 
   const index_t *idx_b = idx + b * K;
   const float *vals_b = vals + b * K;
   float acc = 0.0f;
-  for (int j = 0; j < K; ++j) {
-    const int64_t row =
-        static_cast<int64_t>(idx_b[j]); // 64-bit so row * D cannot overflow
-    acc += vals_b[j] * W[row * D + d];
+  __shared__ int64_t block_idx[TILE_K];
+  __shared__ float block_val[TILE_K];
+  for (int l = 0; l < K; l += TILE_K) {
+    if (l + threadIdx.x < K && threadIdx.x < TILE_K) {
+      block_idx[threadIdx.x] = static_cast<int64_t>(idx_b[l + threadIdx.x]);
+      block_val[threadIdx.x] = vals_b[l + threadIdx.x];
+    }
+    __syncthreads();
+    for (int j = 0; j < TILE_K && l + j < K; ++j) {
+      if (d >= D)
+        continue;
+      const int64_t row = block_idx[j]; // 64-bit so row * D cannot overflow
+      acc += block_val[j] * W[row * D + d];
+    }
+    __syncthreads();
   }
-  out[b * D + d] = acc;
+  if (d < D)
+    out[b * D + d] = acc;
 }
 
 torch::Tensor sparse_decode(torch::Tensor idx, torch::Tensor vals,
@@ -62,6 +77,9 @@ torch::Tensor sparse_decode(torch::Tensor idx, torch::Tensor vals,
   const int64_t B = idx.size(0), K = idx.size(1), D = W.size(1);
   TORCH_CHECK(K <= INT_MAX && D <= 65535 * THREADS,
               "sparse_decode: K or D is too large");
+
+  static_assert(TILE_K <= THREADS,
+                "TILE_K must be less than orequal to THREADS");
 
   auto out = torch::empty({B, D}, vals.options());
   if (B == 0 || D == 0)

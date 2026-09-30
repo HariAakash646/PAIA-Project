@@ -1,0 +1,7 @@
+sparse_decode   (GB/s = bytes the kernel must move / time; this GPU's peak is ~336 GB/s)
+       shape     B    K      N |  torch ms triton ms  cuda ms | cuda GB/s % peak | cuda vs triton
+  train k=32  4096   32  16384 |     5.908     1.722    2.166 |       160    48% |          0.80x
+  train k=64  4096   64  16384 |    12.654     3.586    4.098 |       167    50% |          0.88x
+ train k=128  4096  128  16384 |    24.599     6.773    7.993 |       170    51% |          0.85x
+  AuxK k=320  4096  320  16384 |    76.665    17.183   19.936 |       170    50% |          0.86x
+   wide k=64  4096   64  65536 |    12.657     4.646    4.888 |       140    42% |          0.95x
