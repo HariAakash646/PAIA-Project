@@ -4,54 +4,31 @@
 // vals (B, K)  float32          their activations
 // W    (N, D)  float32          one row per latent (N = d_sae, D = d_in)
 // out  (B, D)  float32
-//
-// Version 1, kept simple on purpose: grid = (B, D tiles). Each thread owns one
-// output element out[b, d] and loops over the K selected latents, so there are
-// no atomics and the result is deterministic. Consecutive threads read
-// consecutive d of the same W row, so every W load is coalesced; idx[b, j] and
-// vals[b, j] are the same address for the whole block (a broadcast).
 
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <torch/extension.h>
 
 constexpr int THREADS =
-    128; // TWEAK: threads per block = output columns per block
+    128;
 
 constexpr int TILE_K = 128;
+
+constexpr int BLOCKSIZE = 32;
 
 template <typename index_t>
 __global__ void sparse_decode_kernel(const index_t *__restrict__ idx,
                                      const float *__restrict__ vals,
                                      const float *__restrict__ W,
                                      float *__restrict__ out, int K, int D) {
-  const int64_t b = blockIdx.x;
-  const int d = blockIdx.y * blockDim.x + threadIdx.x;
+  const uint cRow = blockIdx.x;
+  const uint cCol = blockIdx.y;
 
-  //   if (d >= D)
-  //     return;
+  __shared__ float As[BLOCKSIZE * BLOCKSIZE];
+  __shared__ float Bs[BLOCKSIZE * BLOCKSIZE];
 
-  const index_t *idx_b = idx + b * K;
-  const float *vals_b = vals + b * K;
-  float acc = 0.0f;
-  __shared__ int64_t block_idx[TILE_K];
-  __shared__ float block_val[TILE_K];
-  for (int l = 0; l < K; l += TILE_K) {
-    if (l + threadIdx.x < K && threadIdx.x < TILE_K) {
-      block_idx[threadIdx.x] = static_cast<int64_t>(idx_b[l + threadIdx.x]);
-      block_val[threadIdx.x] = vals_b[l + threadIdx.x];
-    }
-    __syncthreads();
-    for (int j = 0; j < TILE_K && l + j < K; ++j) {
-      if (d >= D)
-        continue;
-      const int64_t row = block_idx[j]; // 64-bit so row * D cannot overflow
-      acc += block_val[j] * W[row * D + d];
-    }
-    __syncthreads();
-  }
-  if (d < D)
-    out[b * D + d] = acc;
+  __shared__ float As[BLOCKSIZE * BLOCKSIZE];
+  __shared__ float Bs[BLOCKSIZE * BLOCKSIZE];
 }
 
 torch::Tensor sparse_decode(torch::Tensor idx, torch::Tensor vals,
