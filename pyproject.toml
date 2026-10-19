@@ -1,0 +1,63 @@
+[project]
+name = "fused-sae-kernels"
+version = "0.1.0"
+description = "Fused CUDA kernels for training top-k sparse autoencoders, with the harness that evaluates them."
+readme = "readme.md"
+authors = [
+    { name = "Hari Aakash K" },
+    { name = "Vedant Kulkarni" },
+    { name = "Yajat Rangnekar" },
+]
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "datasets>=3.1",
+    "matplotlib>=3.9",
+    # NVML reads the GPU power draw and energy counter.
+    "nvidia-ml-py>=12",
+    "ninja>=1.11",
+    "sae-lens>=6.50,<7",
+    "torch>=2.13",
+    "triton>=3.4; sys_platform == 'linux'",
+]
+
+[project.scripts]
+fsae = "source.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "source"
+module-root = ""
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu126" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+markers = [
+    "gpu: needs a CUDA device",
+    "slow: takes more than a few seconds on a GPU",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+src = [".", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+ignore = ["E731"]

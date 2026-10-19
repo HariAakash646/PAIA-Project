@@ -1,0 +1,234 @@
+"""
+Hardware performance counters of sparse_decode, read with Nsight Compute.
+
+Nsight Compute replays a kernel and reads the GPU's hardware counters while it runs. Among them are
+the bytes the kernel reads from and writes to DRAM, which is the GPU's main memory. Unlike the byte
+models of the kernel benchmark, this count includes the effect of the L2 cache, so the DRAM bandwidth
+from it is the bandwidth the memory system delivered.
+
+Reading the counters needs permission. On ada the driver allows it only for administrators, and
+Nsight Compute stops with ERR_NVGPUCTRPERM. Nsight Compute also does not support Pascal GPUs such as
+the GTX 1080 Ti. The proposal plans these measurements on an RTX 3070 laptop and a Colab T4.
+
+For each backend and shape, this module starts a child process under `ncu`. The child calls the
+kernel twice untraced, so that compilation and caching happen outside the measurement, and once
+between cudaProfilerStart and cudaProfilerStop. Nsight Compute measures every kernel in that range.
+The reference backend runs several kernels per call, and their counters are added up.
+
+Nsight Compute flushes the L2 cache before each kernel by default, so every kernel starts with a cold
+cache. In a training step, the kernels that run in between evict most of the cache too.
+"""
+
+import csv
+import shutil
+import subprocess
+import sys
+from collections.abc import Sequence
+from dataclasses import asdict
+from pathlib import Path
+
+import torch
+
+from source.backends import load_backend, unavailable_reason
+from source.configs import SAEShape, resolve_shapes
+from source.evaluation.correctness import sparse_decode_inputs
+from source.evaluation.environment import collect_environment
+from source.evaluation.kernels import sparse_decode_bytes
+from source.evaluation.records import save_run
+from source.evaluation.tables import Column, Table, number
+from source.paths import SCRATCH_DIR
+
+COUNTER_DIR = SCRATCH_DIR / "counters"
+
+# The counters to read. Achieved occupancy is the share of the GPU's warp slots in use.
+METRICS = {
+    "dram_read_bytes": "dram__bytes_read.sum",
+    "dram_write_bytes": "dram__bytes_write.sum",
+    "l2_hit_rate": "lts__t_sector_hit_rate.pct",
+    "occupancy": "sm__warps_active.avg.pct_of_peak_sustained_active",
+    "duration": "gpu__time_duration.sum",
+}
+
+# Nsight Compute can print a value in any of these units. Each one maps to bytes, seconds or percent.
+UNITS = {
+    "byte": 1.0,
+    "Kbyte": 1e3,
+    "Mbyte": 1e6,
+    "Gbyte": 1e9,
+    "nsecond": 1e-9,
+    "usecond": 1e-6,
+    "msecond": 1e-3,
+    "second": 1.0,
+    "%": 1.0,
+}
+
+TABLE = Table(
+    Column("shape", 13),
+    Column("backend", 7),
+    Column("status", 11),
+    Column("kernels", 7, number("d")),
+    Column("DRAM MB", 8, number(".1f")),
+    Column("model MB", 8, number(".1f")),
+    Column("min MB", 7, number(".1f")),
+    Column("L2 hit %", 8, number(".1f")),
+    Column("occ %", 6, number(".1f")),
+    Column("time us", 8, number(".1f")),
+    Column("DRAM GB/s", 9, number(".0f")),
+    Column("% peak", 6, number(".0f")),
+)
+
+
+class CounterPermissionError(RuntimeError):
+    pass
+
+
+def run_counter_benchmark(
+    backends: Sequence[str], shapes: Sequence[SAEShape], index_dtype: torch.dtype, results: Path | None
+) -> list[dict]:
+    """
+    Reads the counters of sparse_decode and returns one record per shape and backend.
+
+    Each record also holds the two byte models of the kernel benchmark, so the measured DRAM traffic
+    can be compared with them. If `results` is a directory, the run is saved there.
+    """
+    if shutil.which("ncu") is None:
+        raise RuntimeError("ncu is not on PATH. It comes with the CUDA toolkit.")
+    environment = collect_environment()
+    COUNTER_DIR.mkdir(parents=True, exist_ok=True)
+    print(f"Nsight Compute counters of sparse_decode on {environment.gpu}")
+    print(TABLE.header())
+
+    records = []
+    for shape in shapes:
+        traffic = sparse_decode_bytes(*sparse_decode_inputs(shape, index_dtype))
+        for backend in backends:
+            record = {"shape": asdict(shape), "backend": backend, "bytes": traffic}
+            if unavailable_reason(backend) is not None:
+                record["status"] = "unavailable"
+            else:
+                record |= {"status": "ok", **read_counters(backend, shape, index_dtype)}
+            records.append(record)
+            measured = bandwidth = fraction = None
+            if record["status"] == "ok":
+                measured = record["dram_read_bytes"] + record["dram_write_bytes"]
+                bandwidth = record["dram_gbs"] = measured / record["duration"] / 1e9
+                fraction = 100 * bandwidth / environment.peak_bandwidth_gbs
+            row = TABLE.row(
+                shape.name,
+                backend,
+                record["status"],
+                record.get("kernels"),
+                None if measured is None else measured / 1e6,
+                traffic["no_reuse"] / 1e6,
+                traffic["compulsory"] / 1e6,
+                record.get("l2_hit_rate"),
+                record.get("occupancy"),
+                1e6 * record["duration"] if "duration" in record else None,
+                bandwidth,
+                fraction,
+            )
+            print(row, flush=True)
+        torch.cuda.empty_cache()
+
+    if results is not None:
+        parameters = {"backends": list(backends), "index_dtype": str(index_dtype), "metrics": METRICS}
+        path = save_run(results, "counters", environment, None, parameters, records)
+        print(f"\nwrote {path}")
+    return records
+
+
+def read_counters(backend: str, shape: SAEShape, index_dtype: torch.dtype) -> dict:
+    """
+    Runs one sparse_decode call under Nsight Compute and returns its counters.
+
+    Byte counts and the duration (in seconds) are summed over the kernels of the call. The L2 hit rate
+    and the occupancy are averaged over the kernels, weighted by their duration.
+    """
+    log = COUNTER_DIR / f"{backend}_{shape.name}.csv"
+    command = [
+        "ncu",
+        "--profile-from-start",
+        "off",
+        "--clock-control",
+        "none",
+        "--metrics",
+        ",".join(METRICS.values()),
+        "--csv",
+        "--page",
+        "raw",
+        "--print-units",
+        "base",
+        "--log-file",
+        str(log),
+        sys.executable,
+        "-m",
+        "source.evaluation.counters",
+        backend,
+        shape.name,
+        str(index_dtype).removeprefix("torch."),
+    ]
+    child = subprocess.run(command, capture_output=True, text=True)
+    output = log.read_text() if log.exists() else ""
+    if "ERR_NVGPUCTRPERM" in output + child.stdout + child.stderr:
+        raise CounterPermissionError(
+            "This machine does not allow access to the GPU performance counters. Nsight Compute needs "
+            "administrator rights here, or a driver loaded with NVreg_RestrictProfilingToAdminUsers=0."
+        )
+    if child.returncode != 0:
+        raise RuntimeError(f"ncu failed with exit code {child.returncode}:\n{child.stderr[-3000:]}")
+    kernels = parse_counters(output)
+    if not kernels:
+        raise RuntimeError(f"ncu recorded no kernels. Its log is {log}.")
+
+    duration = sum(kernel["duration"] for kernel in kernels)
+    return {
+        "kernels": len(kernels),
+        "dram_read_bytes": sum(kernel["dram_read_bytes"] for kernel in kernels),
+        "dram_write_bytes": sum(kernel["dram_write_bytes"] for kernel in kernels),
+        "duration": duration,
+        "l2_hit_rate": sum(kernel["l2_hit_rate"] * kernel["duration"] for kernel in kernels) / duration,
+        "occupancy": sum(kernel["occupancy"] * kernel["duration"] for kernel in kernels) / duration,
+        "kernel_names": [kernel["name"] for kernel in kernels],
+    }
+
+
+def parse_counters(output: str) -> list[dict]:
+    """
+    Reads the CSV that `ncu --csv --page raw` writes, with one row per kernel.
+
+    The first row names the columns and the second gives their units. Lines that Nsight Compute
+    prints about its own progress start with "==" and are skipped.
+    """
+    rows = list(csv.reader(line for line in output.splitlines() if line.startswith('"')))
+    if len(rows) < 3:
+        return []
+    header, units, values = rows[0], rows[1], rows[2:]
+    columns = {name: header.index(metric) for name, metric in METRICS.items()}
+    kernels = []
+    for row in values:
+        kernel = {"name": row[header.index("Kernel Name")]}
+        for name, column in columns.items():
+            unit = units[column]
+            if unit not in UNITS:
+                raise ValueError(f"unknown unit {unit!r} for {METRICS[name]}")
+            kernel[name] = float(row[column].replace(",", "")) * UNITS[unit]
+        kernels.append(kernel)
+    return kernels
+
+
+def run_measured_call(backend: str, name: str, index_dtype: str) -> None:
+    """Runs in the child process under ncu. Only the call between start and stop is measured."""
+    inputs = sparse_decode_inputs(resolve_shapes([name])[0], getattr(torch, index_dtype))
+    kernel = load_backend(backend).sparse_decode
+    for _ in range(2):
+        kernel(*inputs)
+    torch.cuda.synchronize()
+    torch.cuda.profiler.start()
+    kernel(*inputs)
+    torch.cuda.synchronize()
+    torch.cuda.profiler.stop()
+
+
+if __name__ == "__main__":
+    backend, name, index_dtype = sys.argv[1:]
+    run_measured_call(backend, name, index_dtype)
