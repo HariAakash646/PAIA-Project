@@ -6,6 +6,7 @@ validate  compares one training step of a backend with sae_lens's dense step
 kernels   runs the kernel microbenchmarks (E2), checking each kernel against a float64 reference
 step      runs the training-step benchmark (E3) against the dense baseline
 trace     traces the training step with Nsight Systems: launches, idle time, largest kernels
+stages    splits the kernel time of the training step into the products and the other stages
 counters  reads the DRAM traffic, L2 hit rate and occupancy of the kernels with Nsight Compute
 train     trains an SAE end to end with sae_lens (E4)
 plot      draws the report figures from benchmark results
@@ -18,9 +19,9 @@ from pathlib import Path
 from source.backends import BACKEND_NAMES
 from source.configs import SHAPE_SETS, resolve_shapes
 from source.paths import FIGURES_DIR, RESULTS_DIR
-from source.sae import IMPLEMENTATIONS
+from source.sae import IMPLEMENTATIONS, SPARSIFY
 
-SHAPES_HELP = f"shape sets ({', '.join(SHAPE_SETS)}) or single shape names (C1, n16k-k64, ...)"
+SHAPES_HELP = f"shape sets ({', '.join(SHAPE_SETS)}) or shape names (d640-n20k-k32, d640-n16k-k64, ...)"
 
 
 def main(arguments: list[str] | None = None) -> None:
@@ -64,6 +65,14 @@ def main(arguments: list[str] | None = None) -> None:
     add_output_arguments(trace)
     trace.set_defaults(command=run_trace)
 
+    stages = commands.add_parser("stages", help="kernel time of the training step by stage")
+    stages.add_argument("--implementations", nargs="+", default=["dense", "triton"], choices=IMPLEMENTATIONS)
+    stages.add_argument("--shapes", nargs="+", default=["dev"], help=SHAPES_HELP)
+    stages.add_argument("--dead-fractions", nargs="+", type=float, default=[0.0, 0.3])
+    stages.add_argument("--steps", type=int, default=5, help="profiled steps per implementation (default: 5)")
+    add_output_arguments(stages)
+    stages.set_defaults(command=run_stages)
+
     counters = commands.add_parser("counters", help="Nsight Compute counters of the kernels")
     counters.add_argument("--backends", nargs="+", default=list(BACKEND_NAMES), choices=BACKEND_NAMES)
     counters.add_argument("--shapes", nargs="+", default=["dev", "auxk"], help=SHAPES_HELP)
@@ -72,7 +81,9 @@ def main(arguments: list[str] | None = None) -> None:
     counters.set_defaults(command=run_counters)
 
     train = commands.add_parser("train", help="train an SAE end to end (E4)")
-    train.add_argument("--implementation", default="dense", choices=IMPLEMENTATIONS)
+    # The sparsify step does not run inside sae_lens's training runner, so it cannot train here.
+    trainable = [name for name in IMPLEMENTATIONS if name != SPARSIFY]
+    train.add_argument("--implementation", default="dense", choices=trainable)
     train.add_argument("--training-tokens", type=int, default=2_000_000)
     train.add_argument("--no-wandb", action="store_true", help="do not log to Weights & Biases")
     train.set_defaults(command=run_train)
@@ -170,6 +181,18 @@ def run_trace(options: argparse.Namespace) -> None:
     from source.evaluation.trace import run_trace_benchmark
 
     run_trace_benchmark(
+        implementations=options.implementations,
+        shapes=resolve_shapes(options.shapes),
+        dead_fractions=options.dead_fractions,
+        steps=options.steps,
+        results=None if options.no_save else options.results_dir,
+    )
+
+
+def run_stages(options: argparse.Namespace) -> None:
+    from source.evaluation.stages import run_stage_benchmark
+
+    run_stage_benchmark(
         implementations=options.implementations,
         shapes=resolve_shapes(options.shapes),
         dead_fractions=options.dead_fractions,

@@ -8,13 +8,15 @@ and the results.
 
 ```
 source/
-  backends/      the kernels: torch (reference.py), triton (triton.py), cuda (cuda/)
+  backends/      the kernels: triton (triton.py), cuda (cuda/)
   sae/           the sae_lens training step on a backend, and its comparison with sae_lens
   evaluation/    benchmarks, timing, energy, profilers, correctness checks and result files
   configs.py     the SAE shapes that the benchmarks use
   train.py       end-to-end training
   plots.py       report figures
   cli.py         the `fsae` command
+baseline/        the baselines: gather kernels (gather.py), OpenAI kernels (openai.py), sparsify (sparsify.py)
+  vendor/        external code, unchanged: OpenAI's kernels.py and EleutherAI's sparsify package
 tests/           tests for the kernels and the training step
 scripts/         SLURM job scripts for ada
 docs/            the report and its figures
@@ -41,25 +43,28 @@ GPU.
 | `uv run fsae kernels` | times `sparse_decode` on every backend and measures its energy | `results/kernels/*.json` |
 | `uv run fsae step` | times a full training step and measures its energy and memory | `results/step/*.json` |
 | `uv run fsae trace` | records the training step with Nsight Systems | `results/trace/*.json`, `scratch/trace/*.nsys-rep` |
+| `uv run fsae stages` | splits the kernel time of the training step into the six products and the other stages, with the PyTorch profiler | `results/stages/*.json` |
 | `uv run fsae counters` | reads memory traffic and cache hits with Nsight Compute | `results/counters/*.json` |
 | `uv run fsae train` | trains an SAE on Gemma 3 270M with sae_lens | `scratch/train/` |
 | `uv run fsae plot` | draws figures from the newest results | `docs/figures/*.pdf` |
 | `typst compile docs/report.typ` | builds the report | `docs/report.pdf` |
 
 Every command takes `--help`. `--shapes` takes a set name (`dev`, `auxk`, `proposal`) or a shape
-name (`C2`, `n16k-k64`). `--no-save` prints the table without writing a result file, and
-`--no-energy` skips the energy measurement. `step` and `trace` take `--implementations` from `dense` (the
-`sae_lens` step), `compiled` (the same step under `torch.compile`), `torchsparse` (the `sae_lens`
-step with sparse activations), and the backends `torch`, `triton` and `cuda`.
+name (`d1024-n32k-k32`, `d640-n16k-k64`). A shape name gives d_in, d_sae in units of 1024 and k. `--no-save` prints the table without writing a result file, and
+`--no-energy` skips the energy measurement. `step`, `stages` and `trace` take `--implementations` from
+`dense` (the `sae_lens` step), `compiled` (the same step under `torch.compile`), `torchsparse` (the
+`sae_lens` step with sparse activations), `sparsify` (the step of EleutherAI's sparsify library), and
+the backends `torch` (gathers), `openai` (OpenAI's Triton kernels), `triton` and `cuda`.
 
 The benchmarks print one row per measurement as they go. `fsae kernels` prints rows like these:
 
 ```
-        shape      B     K      D       N  backend       status  median ms   IQR ms   CV %  eff GB/s  min GB/s      mJ  speedup
--------------------------------------------------------------------------------------------------------------------------------
-     n16k-k32   4096    32    640   16384    torch           ok      1.798    0.003    1.8       193        30   376.2     1.00
-     n16k-k32   4096    32    640   16384   triton           ok      0.303    0.001   12.0      1149       178    69.9     5.94
-     n16k-k32   4096    32    640   16384     cuda           ok      0.437    0.002    1.1       795       124   107.8     4.11
+         shape      B     K      D       N  backend       status  median ms   IQR ms   CV %  eff GB/s  min GB/s      mJ  speedup
+--------------------------------------------------------------------------------------------------------------------------------
+ d640-n16k-k32   4096    32    640   16384    torch           ok      1.798    0.001    0.7       193        30   411.4     1.00
+ d640-n16k-k32   4096    32    640   16384   openai           ok      0.313    0.001    6.3      1109       172    76.6     5.74
+ d640-n16k-k32   4096    32    640   16384   triton           ok      0.299    0.000    5.4      1162       180    74.1     6.01
+ d640-n16k-k32   4096    32    640   16384     cuda           ok      0.444    0.000    1.0       782       121   106.8     4.05
 ```
 
 `eff GB/s` counts every selected weight row as read from memory, and `min GB/s` counts each distinct

@@ -1,9 +1,9 @@
 """
-The three kernels written with plain PyTorch operations.
+The three kernels written with plain PyTorch operations, which form baseline B4.
 
-These versions gather the selected weight rows into a (tokens, k, d_in) tensor first. That tensor is
-large at training shapes, so this backend is the reference for the tests and the gather
-baseline in the benchmarks. It is not meant for training.
+These versions gather the selected weight rows into a (tokens, k, d_in) tensor first. At 4096
+tokens, k = 32 and d_in = 1024, that tensor takes 512 MiB in float32, so this backend is the gather
+baseline of the benchmarks and is not meant for training.
 """
 
 import torch

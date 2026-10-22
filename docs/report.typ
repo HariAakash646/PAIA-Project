@@ -48,7 +48,7 @@
 #block(spacing: 0.4em)[
   #text(size: 11pt)[Hari Aakash K #h(0.9em) Vedant Kulkarni #h(0.9em) Yajat Rangnekar]
 ]
-#block(spacing: 1.4em)[#text(size: 10pt, fill: luma(80))[19 October 2026]]
+#block(spacing: 1.4em)[#text(size: 10pt, fill: luma(80))[22 October 2026]]
 
 #block(
   width: 100%,
@@ -63,12 +63,15 @@
   limit of close to six times on the speedup of a sparse step. Three sparse operations are
   implemented here in PyTorch, Triton and CUDA, plugged into the training step of the `sae_lens`
   library, and checked against that library's dense step. A harness measures time, memory traffic,
-  energy and GPU traces. On an RTX 2080 Ti, the sparse step with the Triton operations is 1.5 to
-  2.8 times faster than the dense step and uses 1.6 to 2.9 times less energy. The dense step under
-  `torch.compile` runs at the speed of the plain dense step, and the sparse-tensor option of
-  `sae_lens` fails in the backward pass. The traces place most
-  of the remaining time in the dense encoder product and in the gradient accumulation, which are
-  the targets of the planned fused kernels.
+  energy, GPU traces and the kernel time of each stage of the step. On an RTX 2080 Ti, the sparse
+  step with the Triton operations is 1.21 to 3.30 times faster than the dense step and uses 1.26 to
+  3.38 times less energy, and the published kernels of Gao et al. (2024) run within 15% of it. The
+  dense step under `torch.compile` runs at most 17% faster than the plain dense step, and the
+  sparse-tensor option of `sae_lens` fails in the backward pass. The `sparsify` library is 1.90 to
+  4.11 times faster than the dense step, but with dead latents its loss skips part of the encoder
+  gradient. The remaining time of the sparse step lies in the dense encoder product and the top-k
+  selection, and with dead latents in the gradient accumulation, which are the targets of the
+  planned fused kernels.
 ]
 
 = Introduction <intro>
@@ -266,19 +269,20 @@ model does not run during the measurements.
     columns: 7,
     align: (left, left, right, right, right, right, right),
     table.header[Shape][Base model][$d$][$n$][$k$][$S_"ideal"$][Latent tensor],
-    [C1], [Gemma 3 270M], [640], [20,480], [32], [5.95], [320 MiB],
-    [C2], [Qwen3 0.6B], [1024], [32,768], [32], [5.97], [512 MiB],
-    [C3], [Gemma 3 1B], [1152], [36,864], [32], [5.97], [576 MiB],
-    [C4], [Qwen3 1.7B], [2048], [32,768], [64], [5.94], [512 MiB],
-    [`n16k-k32`], [Gemma 3 270M], [640], [16,384], [32], [5.94], [256 MiB],
-    [`n16k-k64`], [Gemma 3 270M], [640], [16,384], [64], [5.89], [256 MiB],
-    [`n16k-k128`], [Gemma 3 270M], [640], [16,384], [128], [5.77], [256 MiB],
-    [`n64k-k64`], [Gemma 3 270M], [640], [65,536], [64], [5.97], [1,024 MiB],
+    [`d640-n20k-k32`], [Gemma 3 270M], [640], [20,480], [32], [5.95], [320 MiB],
+    [`d1024-n32k-k32`], [Qwen3 0.6B], [1024], [32,768], [32], [5.97], [512 MiB],
+    [`d1152-n36k-k32`], [Gemma 3 1B], [1152], [36,864], [32], [5.97], [576 MiB],
+    [`d2048-n32k-k64`], [Qwen3 1.7B], [2048], [32,768], [64], [5.94], [512 MiB],
+    [`d640-n16k-k32`], [Gemma 3 270M], [640], [16,384], [32], [5.94], [256 MiB],
+    [`d640-n16k-k64`], [Gemma 3 270M], [640], [16,384], [64], [5.89], [256 MiB],
+    [`d640-n16k-k128`], [Gemma 3 270M], [640], [16,384], [128], [5.77], [256 MiB],
+    [`d640-n64k-k64`], [Gemma 3 270M], [640], [65,536], [64], [5.97], [1,024 MiB],
     table.hline(stroke: 0.7pt),
   ),
-  caption: [Target configurations C1 to C4 and the development shapes. The latent tensor is the
-    dense $B times n$ tensor at $B = 4096$ in 32-bit floats. All results use the development
-    shapes.],
+  caption: [The four target configurations, one per base model width, and the four development
+    shapes. Each name gives $d$, $n$ in units of 1024, and $k$. The latent tensor is the dense
+    $B times n$ tensor at $B = 4096$ in 32-bit floats. The kernel benchmark uses the development
+    shapes, and the step benchmarks use all eight.],
 ) <shapes>
 
 = Setup <setup>
@@ -323,13 +327,28 @@ The idle time includes the gaps between kernels while the CPU launches the next 
 == Baselines
 
 @baselines lists the systems that the planned kernels are compared against, with the same weights,
-precision, data order, seeds, optimizer and hyperparameters. B0, B1 and B4 have been measured. B1
+precision, data order, seeds, optimizer and hyperparameters. B0 to B4 and B7 have been measured. B1
 runs in the `max-autotune` mode of `torch.compile`, which times several kernels for each matrix
 product and keeps the fastest, and which records each step as CUDA graphs, so that a step replays
 its kernels with one launch. B7 stores the top-k activations as a sparse tensor and decodes them with
 `torch.sparse.mm`. Its backward pass calls `view` on a sparse tensor, which has no CUDA kernel in
 PyTorch 2.14, so B7 cannot train on the GPU. The `triton` backend implements the three general
 operations of @kernels and not the fused design of B6.
+
+B2 runs the Triton kernels that #link("https://github.com/openai/sparse_autoencoder")[Gao et al.
+(2024)] released, unchanged, as a backend of the sparse step of @step. Their own training script
+computes the encoder product densely, selects with `torch.topk` and runs the decoder and both weight
+gradients with the kernels, which is the structure of the sparse step, so B2 differs from the
+`triton` backend only in the kernels. B3 is the training step of
+#link("https://github.com/EleutherAI/sparsify")[EleutherAI's `sparsify`] library at version 1.3.3,
+unchanged. Its encoder is one autograd function that computes the dense product, the ReLU and
+`torch.topk`, and whose backward pass works on the $k$ selected latents with `embedding_bag` and
+`index_add_`. Its decoder is a Triton embedding bag whose backward pass groups the updates by latent
+before it adds them. The B3 step computes the fraction of variance unexplained in place of
+@mse and the AuxK loss with $alpha = 1$, followed by the same gradient clipping and Adam update as
+the other steps. `sparsify` runs its forward pass under a bfloat16 autocast on every GPU that
+PyTorch reports as supporting bfloat16, and B3 bypasses the autocast so that it runs in 32-bit floats
+like the other steps.
 
 #figure(
   table(
@@ -340,8 +359,8 @@ operations of @kernels and not the fused design of B6.
       differentiation], [yes, as `dense`],
     [B1 compiled], [B0 under `torch.compile` with CUDA graphs], [yes, as `compiled`],
     [B2 published], [the sparse decoder kernels of Gao et al. (2024), with a dense encoder and a
-      separate selection], [no],
-    [B3 library], [a maintained SAE training library with fused kernels], [no],
+      separate selection], [yes, as `openai`],
+    [B3 library], [the training step of EleutherAI's `sparsify` library], [yes, as `sparsify`],
     [B4 gather], [the same sparse math in plain PyTorch with gathers and `index_add_`],
       [yes, as `torch`, eager only],
     [B5 Prof-K], [a dense encoder product followed by a sampled-threshold selection], [no],
@@ -368,13 +387,21 @@ $ o_(t j) = ⟨ x_t, W[i_(t j)] ⟩. $ <op-dot>
 `scatter_add` adds each token's input row into every row it selected, scaled by its values,
 $ G[r] = sum_((t, j) : i_(t j) = r) v_(t j) x_t. $ <op-scatter>
 Each operation costs $B k d$ multiplications, which is $sigma$ in the units of @cost-table. Each has
-up to three implementations, called backends.
+up to four implementations, called backends.
 
-_Reference backend._ The reference backend is plain PyTorch. It gathers the selected rows into a
+_Gather backend._ The gather backend, `torch`, is plain PyTorch. It gathers the selected rows into a
 tensor $W[i]$ of shape $B times k times d$ and computes `sparse_decode` and `sparse_dot` as batched
 matrix products on it. `scatter_add` builds all $B k$ scaled rows $v_(t j) x_t$ and adds them into a
 zero matrix with `index_add_`. The gathered tensor holds 671 MB at $B = 4096$, $k = 64$ and
-$d = 640$, so this backend serves the tests and the gather baseline B4 rather than training.
+$d = 640$, so this backend is the gather baseline B4 and is not used for training.
+
+_OpenAI backend._ The `openai` backend calls the kernels of B2. Its `sparse_decode` runs one program
+per token, which loads all $d$ columns of one selected row at a time, padded to the next power of two,
+and skips rows whose value is zero. Its `sparse_dot` computes the product of the inputs with the
+transposed weight matrix at the selected columns only. Its `scatter_add` first sorts the $B k$ selections by latent with `torch.sort`. Each program
+then takes 128 consecutive selections and adds each run of equal latents into the output with one
+atomic row addition. The kernels take only 64-bit indices. For more than 512 selected latents per
+token, `sparse_dot` computes the full dense product and gathers the selected entries from it.
 
 _Triton backend._ Each Triton kernel runs one program per token and works in blocks of 16 selected
 latents and 128 columns. Every load is masked, so the parts of a block past the end of $k$ or $d$
@@ -399,7 +426,7 @@ thread copies one entry, the block waits at a barrier until the copy is complete
 reads the entries from shared memory, and the block waits again before the next copy. Threads whose
 column lies past $d$ still copy and wait, but they do not compute. No two threads write the same
 output, so the result is the same on every run. Triton needs a GPU of the Volta generation or
-newer, so only the reference and CUDA backends run on the GTX 1080 Ti.
+newer, so only the gather and CUDA backends run on the GTX 1080 Ti.
 
 _Tests._ Every kernel output is compared with the same computation in 64-bit floats. A 32-bit kernel
 adds $k$ products, and whatever the order of the additions, rounding keeps its result within
@@ -407,10 +434,11 @@ $ |hat(y) - y| <= (k + 1) u sum_(j=1)^k |v_j w_j|, quad u = 2^(-24), $ <bound>
 of the exact sum, where $u$ is the rounding unit of 32-bit floats. A kernel that drops or repeats a
 term lies far outside this bound. The tests check every backend on eight shapes, including empty
 inputs, a width of one column and sizes that are not multiples of the block size, with 32-bit and
-64-bit indices. They also check that repeated indices are summed, that the Triton and CUDA
+64-bit indices. They also check that repeated indices are summed, that the OpenAI, Triton and CUDA
 `sparse_decode` give the same bits on every run, and that the CUDA kernel rejects invalid inputs.
-All 69 applicable tests pass. The eight skipped tests give 32-bit indices to the reference backend,
-which takes only 64-bit indices.
+All 80 applicable tests pass. Of the 17 skipped tests, 16 give 32-bit indices to the gather and
+OpenAI backends, which take only 64-bit indices, and one gives $k = 0$ to the OpenAI `sparse_decode`,
+which Triton cannot compile because the kernel creates an empty range.
 
 == Results
 
@@ -431,23 +459,33 @@ which takes only 64-bit indices.
   caption: [Energy of one `sparse_decode` call.],
 ) <fig-kernel-energy>
 
-The times of `sparse_decode` can be seen in @fig-kernel-time. Both GPU backends are faster than the
-reference backend on every shape, because the reference backend writes the gathered
-$B times k times d$ tensor to DRAM and reads it back, while the other two accumulate each selected
-row as they load it. The CUDA kernel is slower than Triton on every shape. The two differ in how
-much one loop step loads, one element per thread in CUDA against a $16 times 128$ block per program
-in Triton, which is an untested explanation for the difference.
+The times of `sparse_decode` can be seen in @fig-kernel-time. The three GPU backends are faster than
+the gather backend on every shape, because the gather backend writes the gathered
+$B times k times d$ tensor to DRAM and reads it back, while the other three accumulate each selected
+row as they load it. The `triton` kernel is the fastest on every shape. The CUDA kernel is slower than
+both Triton kernels on every shape. The CUDA and `triton` kernels differ in how much one loop step
+loads, one element per thread in CUDA against a $16 times 128$ block per program in Triton, which is
+an untested explanation for the difference.
 
-The bandwidths can be seen in @fig-bandwidth. On the 16k shapes the Triton bars exceed the DRAM
+The benchmark draws the values as standard normal samples after a ReLU, so about half of them are
+zero. The OpenAI kernel skips the rows whose value is zero and loads about half of the rows that the
+other kernels load, and it is still 1% to 41% slower than the `triton` kernel. The selected values
+of a trained SAE are almost all positive, so on them the OpenAI kernel would load every row, and its
+times here are a lower bound. Its times on such values were not measured.
+
+The bandwidths can be seen in @fig-bandwidth. On the 16k shapes the `triton` bars exceed the DRAM
 peak, so a large share of the weight rows comes from the L2 cache. An untested explanation is the
 order of the Triton programs. The grid runs every token on one block of 128 columns before it moves
 to the next block, and that block of the 16k-row weight matrix holds 8 MiB, close to the size of the
 L2 cache, so a row that a later token selects is often still cached. For the 64k-row matrix the
-block holds 32 MiB, and the Triton bar falls to the peak. The compulsory marks lie far below the
-peak, and only the counts of Nsight Compute would place the DRAM traffic between the two.
+block holds 32 MiB, and the `triton` bar falls to the peak. The OpenAI bars also count every
+selected row, although the kernel loads only about half of them, so they overstate its bandwidth by
+about a factor of two. The compulsory marks lie far below the peak, and only the counts of Nsight
+Compute would place the DRAM traffic between the two.
 
-The energy per call can be seen in @fig-kernel-energy. It follows the time, because the GPU draws a
-similar power while running each of the three backends.
+The energy per call can be seen in @fig-kernel-energy. On every shape except `d640-n64k-k64`, the
+four backends have the same order by energy as by time. At `d640-n64k-k64` the OpenAI and `triton`
+times lie within 1% of each other, and the OpenAI kernel uses less energy.
 
 = Training Step <step>
 
@@ -514,6 +552,7 @@ pre-activations and runs both functions again with $S_"aux"$.
     [#node[$x$] #next #node[fused encoder and top-k] #next #node[$v$, $B times k$] #next
       #node[sparse decoder] #next #node[$hat(x)$]],
   ),
+  kind: image,
   caption: [Forward pass of the dense step, the current sparse step and the planned step. Pink
     boxes are $B times n$ tensors written to DRAM. The current step also writes $z$ for the latent
     statistics of `sae_lens`.],
@@ -532,15 +571,18 @@ on the same inputs, and the losses and gradients are compared. For each paramete
 difference between the two gradients, divided by the largest gradient entry, must be below
 $10^(-4)$. Matrix products run in full 32-bit precision during the check, because the reduced TF32
 precision can change which latents top-k selects. The check runs with and without dead latents, so
-it covers the AuxK loss, and it passes for the reference and Triton backends. A training run with a
-sparse backend starts only after this check passes.
+it covers the AuxK loss, and it passes for the gather, OpenAI and Triton backends. A training run
+with a sparse backend starts only after this check passes. B3 is not part of this check, because its
+loss is the fraction of variance unexplained and not @mse.
 
 == Results
 
 #figure(
   image("figures/step_speedup.pdf", width: 100%),
-  caption: [Speedup of the compiled and the Triton steps over the dense `sae_lens` step. The black
-    line in each group is $S_"ideal"$. The compiled step ran out of memory at `n64k-k64`.],
+  caption: [Speedup over the dense `sae_lens` step. The black line in each group is $S_"ideal"$. The
+    compiled step ran out of memory at `d640-n64k-k64`, and the gather step with AuxK on the three
+    largest target configurations, so their bars are missing. The `torchsparse` step fails on every
+    shape.],
 ) <fig-speedup>
 
 #figure(
@@ -553,56 +595,123 @@ sparse backend starts only after this check passes.
     columns: 6,
     align: (left, right, left, right, right, left),
     table.header[Shape][Dead][Step][Launches][Busy ms][Largest kernel],
-    [`n16k-k32`], [0], [dense], [104], [58.0], [dense matrix product],
-    [`n16k-k32`], [0], [compiled], [86], [58.3], [dense matrix product],
-    [`n16k-k32`], [0], [triton], [122], [22.9], [dense matrix product],
-    [`n16k-k32`], [0.3], [dense], [163], [89.5], [dense matrix product],
-    [`n16k-k32`], [0.3], [compiled], [119], [88.7], [dense matrix product],
-    [`n16k-k32`], [0.3], [triton], [202], [51.2], [`scatter_add`],
-    [`n64k-k64`], [0], [dense], [131], [242.8], [dense matrix product],
-    [`n64k-k64`], [0], [triton], [149], [85.4], [dense matrix product],
-    [`n64k-k64`], [0.3], [dense], [190], [372.3], [dense matrix product],
-    [`n64k-k64`], [0.3], [triton], [229], [142.2], [`scatter_add`],
+    [`d640-n16k-k32`], [0], [dense], [104], [55.8], [dense matrix product],
+    [`d640-n16k-k32`], [0], [compiled], [86], [57.6], [dense matrix product],
+    [`d640-n16k-k32`], [0], [sparsify], [95], [21.4], [dense matrix product],
+    [`d640-n16k-k32`], [0], [openai], [158], [22.4], [dense matrix product],
+    [`d640-n16k-k32`], [0], [triton], [122], [23.2], [dense matrix product],
+    [`d640-n16k-k32`], [0.3], [dense], [163], [88.6], [dense matrix product],
+    [`d640-n16k-k32`], [0.3], [compiled], [119], [88.1], [dense matrix product],
+    [`d640-n16k-k32`], [0.3], [sparsify], [146], [32.1], [dense matrix product],
+    [`d640-n16k-k32`], [0.3], [openai], [274], [54.1], [OpenAI `scatter_add`],
+    [`d640-n16k-k32`], [0.3], [triton], [202], [49.4], [`scatter_add`],
+    [`d2048-n32k-k64`], [0], [dense], [149], [302.1], [dense matrix product],
+    [`d2048-n32k-k64`], [0], [compiled], [138], [298.9], [dense matrix product],
+    [`d2048-n32k-k64`], [0], [sparsify], [140], [101.0], [dense matrix product],
+    [`d2048-n32k-k64`], [0], [openai], [203], [107.9], [dense matrix product],
+    [`d2048-n32k-k64`], [0], [triton], [167], [110.0], [dense matrix product],
+    [`d2048-n32k-k64`], [0.3], [dense], [208], [454.7], [dense matrix product],
+    [`d2048-n32k-k64`], [0.3], [compiled], [167], [445.1], [dense matrix product],
+    [`d2048-n32k-k64`], [0.3], [sparsify], [191], [180.8], [`sparsify` decoder backward],
+    [`d2048-n32k-k64`], [0.3], [openai], [319], [410.6], [OpenAI `scatter_add`],
+    [`d2048-n32k-k64`], [0.3], [triton], [247], [383.3], [`scatter_add`],
     table.hline(stroke: 0.7pt),
   ),
-  caption: [Nsight Systems traces, per training step. The launches of the compiled step include the
-    kernels that its CUDA graphs replay.],
+  caption: [Nsight Systems traces, per training step, for the smallest development shape and the
+    largest target configuration. The launches of the compiled step include the kernels that its
+    CUDA graphs replay.],
 ) <traces>
 
-The speedups can be seen in @fig-speedup. The Triton step reaches a quarter to a half of $S_"ideal"$,
-and the step with AuxK gains less, because the AuxK term runs the sparse operations again with
-$k = 320$. The Triton step has at most half the peak memory of the dense step, because it keeps no
-$B times n$ tensor for the backward pass.
+#figure(
+  {
+  set text(size: 8.5pt)
+  show raw: set text(size: 8pt)
+  table(
+    columns: (19%, 6%, 8%, 9%, 8%, 10%, 8%, 12%, 10%, 8%),
+    align: (left, right, left, right, right, right, right, right, right, right),
+    table.header[Shape][Dead][Step][Encoder][Top-k][Other products][Sparse][Elementwise][Optimizer][Total],
+    [`d640-n16k-k32`], [0], [dense], [7.0], [3.4], [34.4], [0.0], [12.1], [4.7], [60.4],
+    [`d640-n16k-k32`], [0], [sparsify], [6.1], [3.2], [0.0], [3.7], [2.8], [3.4], [19.3],
+    [`d640-n16k-k32`], [0], [triton], [6.0], [3.1], [0.0], [3.5], [4.6], [3.4], [20.7],
+    [`d640-n16k-k32`], [0.3], [dense], [6.1], [6.8], [50.0], [0.0], [22.4], [3.4], [88.8],
+    [`d640-n16k-k32`], [0.3], [sparsify], [6.2], [6.9], [0.0], [8.4], [5.7], [3.5], [30.6],
+    [`d640-n16k-k32`], [0.3], [triton], [5.9], [6.6], [0.0], [24.3], [9.6], [3.4], [49.9],
+    [`d2048-n32k-k64`], [0], [dense], [40.8], [6.8], [209.2], [0.0], [30.7], [21.1], [308.6],
+    [`d2048-n32k-k64`], [0], [sparsify], [39.0], [7.0], [0.0], [25.2], [10.2], [21.1], [102.5],
+    [`d2048-n32k-k64`], [0], [triton], [39.8], [6.9], [0.0], [28.9], [16.9], [21.1], [113.5],
+    [`d2048-n32k-k64`], [0.3], [dense], [40.8], [14.2], [333.5], [0.0], [56.7], [21.1], [466.4],
+    [`d2048-n32k-k64`], [0.3], [sparsify], [38.3], [15.1], [0.0], [90.2], [16.8], [21.2], [181.5],
+    [`d2048-n32k-k64`], [0.3], [triton], [38.4], [15.0], [0.0], [284.9], [31.7], [21.1], [391.1],
+    table.hline(stroke: 0.7pt),
+  )
+  },
+  caption: [GPU kernel time per training step in milliseconds, by stage. The other products are the
+    five dense products of @cost-table after the encoder product. The sparse operations are the
+    kernels that work on the selected latents. The optimizer column includes the gradient
+    clipping.],
+) <stages>
 
-The compiled step runs within 4% of the dense step on every shape where it fits in memory, so the
-Triton step is about as much faster than B1 as it is than B0. The traces in @traces show that compilation
-fuses enough small operations to cut the launches per step without AuxK from 104 to 86, but the largest kernel
-of the compiled step is the same dense matrix product from the cuBLAS library as in the dense step.
-Fusing the operations around the matrix products therefore leaves the step time unchanged, because
-the products and the selection take most of it. The compiled step reports a lower peak memory than
-the dense step, but it runs out of memory at `n64k-k64`, where the dense step fits, so the
-allocator's peak does not include the memory that its CUDA graphs and its autotuning hold. The energy per step can be seen in
-@fig-step-energy. It falls with the time, and about three quarters of each measurement lies above
-the idle power.
+The speedups can be seen in @fig-speedup. Without dead latents, the `triton` step is 2.05 to 3.30
+times faster than the dense step, which is 0.36 to 0.55 of $S_"ideal"$. With AuxK it is 1.21 to
+2.58 times faster, because the AuxK term runs the sparse operations again with $k_"aux" = d slash
+2$. The OpenAI step takes 0.93 to 1.15 times the time of the `triton` step. With AuxK at
+`d1152-n36k-k32` and `d2048-n32k-k64`, $k_"aux"$ exceeds 512, and the OpenAI `sparse_dot` then
+computes the full dense product and gathers from it. The gather step is slower than the dense step
+with AuxK on four shapes, because the AuxK term gathers a $B times k_"aux" times d$ tensor, which
+takes 8.6 GB at `d1024-n32k-k32`. It runs out of memory with AuxK on the three largest target
+configurations.
 
-The traces also place the remaining time of the Triton step in the terms of @timing. The GPU is idle for less
-than 3% of every step, so the launch cost $T_ell$ is small at these shapes. Without AuxK and at $k$
-up to 64, the largest kernel of the Triton step is the dense encoder product, part of $T_"enc"$,
-which the fused encoder replaces. With AuxK, or at $k = 128$, the largest is `scatter_add`, part of
-$T_"acc"$, which the planned accumulation strategies replace. The traces do not yet split the step
-into all five terms.
+The `sparsify` step is the fastest step with AuxK on every shape, at 2.20 to 4.11 times the dense
+step. Its AuxK loss selects from the pre-activations that its encoder returns, and the encoder's
+backward pass discards the gradient of those pre-activations, so the AuxK loss trains only the
+decoder rows of the dead latents. The `sae_lens` step and the sparse step also run the encoder
+backward for the $k_"aux"$ selected dead latents. With AuxK, the `sparsify` step therefore does less
+work than the other steps, and its speedup is not comparable with theirs. Without dead latents, the
+`sparsify` step is faster than the `triton` step on the five shapes with the most latents and up to
+10% slower on the three 16k shapes. On the larger shapes, @stages places most of its lead in the
+elementwise kernels, where the `triton` step still writes the dense latent tensor $z$ of
+@fig-forward and the `sparsify` step does not.
+
+The compiled step runs at 0.98 to 1.17 times the speed of the dense step on every shape where it
+fits in memory. @traces shows that compilation fuses enough small operations to cut the launches
+per step without AuxK from 104 to 86 at `d640-n16k-k32`, but the largest kernel of the compiled
+step is the same dense matrix product from the cuBLAS library as in the dense step. Fusing the
+operations around the matrix products therefore changes the step time little, because the products
+and the selection take most of it. The compiled step reports a lower peak memory than the dense
+step, but it runs out of memory at `d640-n64k-k64`, where the dense step fits, so the allocator's
+peak does not include the memory that its CUDA graphs and its autotuning hold.
+
+The `triton` step has 0.39 to 0.73 times the peak memory of the dense step, because it keeps no
+$B times n$ tensor for the backward pass. The ratio grows with $d$, because the weights, their
+gradients and the two Adam moments take $32 d n$ bytes in both steps, which is 2 GiB at
+`d2048-n32k-k64`, while the tensors that the sparse step removes grow with $B n$. The peak memory of
+the `sparsify` step grows with $k$, because its encoder backward builds all $B k$ scaled input rows
+before it adds them with `index_add_`, which takes 1.25 GiB at `d640-n16k-k128`. The energy per step
+can be seen in @fig-step-energy. It falls with the time, and 72% to 78% of each step measurement
+lies above the idle power.
+
+@stages places the kernel time of the `triton` step in the terms of @timing. Without AuxK, the
+encoder product and the selection take 31% to 48% of it on every shape, and the sparse operations
+11% to 40%. With AuxK, the sparse operations take 29% to 73%, and `scatter_add` is the largest
+sparse kernel on every shape. At `d2048-n32k-k64` with AuxK it takes 188 ms of the 391 ms. The GPU
+is idle for at most 1.6% of a `triton` step, so the launch cost $T_ell$ is small at these shapes.
+The planned fused encoder targets $T_"enc"$ and $T_"sel"$, and the planned accumulation strategies
+target `scatter_add`, which is $T_"acc"$.
 
 = Findings and Next Steps <next>
 
 == Findings
 
-The sparse step matches the dense `sae_lens` step to the gradient bound of @step, and it is faster
-and uses less energy and memory than both the dense and the compiled step on every development
-shape. Compilation does not speed up the dense step, and the sparse-tensor option of `sae_lens`
-cannot train on the GPU. The measurement protocol requires latency to vary by at most 3% and energy
-by at most 5% between repetitions. Of the 37 completed measurements, 34 meet the latency limit, with
-the largest variation at 12% for Triton `sparse_decode` on `n16k-k32`, and 24 meet the energy limit,
-with the largest at 8%.
+The sparse step with the gather, OpenAI and Triton backends matches the dense `sae_lens` step to
+the gradient bound of @step. With the OpenAI or Triton backend, it is faster and uses less energy
+than both the dense and the compiled step on every shape, and it has a lower peak memory than the
+dense step. The OpenAI and Triton kernels give step times within 15% of each other. Compilation
+speeds up the dense step by at most 17%, and the sparse-tensor option of `sae_lens` cannot train on
+the GPU. The `sparsify` step is the fastest step on most shapes, and with dead latents it skips the
+encoder half of the AuxK gradient. The measurement protocol requires latency to vary by at most 3%
+and energy by at most 5% between repetitions. Of the 111 completed measurements, 58 meet the latency
+limit, with the largest variation at 27% for the OpenAI `sparse_decode` on `d640-n16k-k320`, and 76
+meet the energy limit, with the largest at 14% for the gather `sparse_decode` on `d640-n16k-k32`.
 
 == Limitations
 
@@ -611,10 +720,14 @@ with an untrained SAE. A trained SAE fires a few latents far more often than the
 raise the cache reuse of `sparse_decode` and the number of atomic additions to the same row in
 `scatter_add`, so the kernel times hold for uniform indices only. The measurement protocol asks for
 at least 30 s of work per energy measurement, and the benchmarks use three windows of one second
-each, which leaves the variation above the 5% criterion in 13 measurements. The energy code does
-not record the GPU's temperature or throttling state, so a throttled run cannot be detected. The
-memory traffic is a range and not a measurement. All results come from one GPU, because the GTX
-1080 Ti reported no device during these runs.
+each, which leaves the variation above the 5% criterion in 35 measurements. The energy code does
+not record the GPU's temperature or throttling state, so a throttled run cannot be detected. Two
+runs of the kernel benchmark on the same node, five minutes apart, agree within 5% on 14 of the 20
+measurements, and differ by up to a factor of 1.65 for the OpenAI `sparse_decode` on
+`d640-n64k-k64`, so a single run does not separate kernels whose times lie close together. The
+step benchmark ran on one RTX 2080 Ti node, and the traces and the stage times on another node of
+the same model. The memory traffic is a range and not a measurement. All results come from one GPU
+model, so none covers the GTX 1080 Ti.
 
 == Next Steps
 
@@ -701,6 +814,8 @@ JumpReLU, whose count varies, using buffers of fixed capacity.
     [Second GPU], [GTX 1080 Ti, Pascal, compute capability 6.1],
     [Software], [driver 570.211.01, CUDA 12.6, Python 3.12, PyTorch 2.14.1, Triton 3.8.0,
       `sae_lens` 6.54.5],
+    [Baselines], [`sparsify` 1.3.3 at commit `42c0645`, and the OpenAI kernels at commit `4965b94`,
+      both unchanged],
     [Profilers], [Nsight Systems and Nsight Compute from the CUDA 12.6 toolkit],
     [Energy], [NVML through the `nvidia-ml-py` package],
     [Base model], [Gemma 3 270M, layer 12],

@@ -12,10 +12,13 @@ requires-python = ">=3.11,<3.14"
 dependencies = [
     "datasets>=3.1",
     "matplotlib>=3.9",
+    # The sparsify package in baseline/vendor/ imports natsort and schedulefree.
+    "natsort>=8.4",
     # NVML reads the GPU power draw and energy counter.
     "nvidia-ml-py>=12",
     "ninja>=1.11",
     "sae-lens>=6.50,<7",
+    "schedulefree>=1.4",
     "torch>=2.13",
     "triton>=3.4; sys_platform == 'linux'",
 ]
@@ -34,7 +37,7 @@ requires = ["uv_build>=0.12,<0.13"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "source"
+module-name = ["source", "baseline"]
 module-root = ""
 
 [tool.uv.sources]
@@ -55,6 +58,8 @@ markers = [
 
 [tool.ruff]
 line-length = 110
+# The external code in baseline/vendor/ stays as its authors wrote it.
+extend-exclude = ["baseline/vendor"]
 target-version = "py311"
 src = [".", "tests"]
 

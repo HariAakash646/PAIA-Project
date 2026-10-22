@@ -4,8 +4,9 @@ sae_lens's TopKTrainingSAE with the training step running on a kernel backend.
 An implementation is the name of a way to run one training step. Three of them run sae_lens's own
 TopKTrainingSAE. "dense" is the plain step, which is baseline B0 in the proposal. "compiled" is the
 same step under torch.compile, which is baseline B1. "torchsparse" keeps the top-k activations as a
-sparse tensor and decodes them with torch.sparse.mm, which is baseline B7. Any backend name, such as
-"torch" or "triton", is SparseTopKTrainingSAE running on that backend.
+sparse tensor and decodes them with torch.sparse.mm, which is baseline B7. "sparsify" is the step of
+EleutherAI's sparsify library, which is baseline B3 and does not use sae_lens. Any backend name,
+such as "torch" or "triton", is SparseTopKTrainingSAE running on that backend.
 """
 
 import functools
@@ -20,8 +21,9 @@ from source.sae.autograd import SparseDecode, SparseEncode
 DENSE = "dense"
 COMPILED = "compiled"
 TORCH_SPARSE = "torchsparse"
+SPARSIFY = "sparsify"
 SAE_LENS_IMPLEMENTATIONS: tuple[str, ...] = (DENSE, COMPILED, TORCH_SPARSE)
-IMPLEMENTATIONS: tuple[str, ...] = (*SAE_LENS_IMPLEMENTATIONS, *BACKEND_NAMES)
+IMPLEMENTATIONS: tuple[str, ...] = (*SAE_LENS_IMPLEMENTATIONS, SPARSIFY, *BACKEND_NAMES)
 
 
 class SparseTopKTrainingSAE(TopKTrainingSAE):

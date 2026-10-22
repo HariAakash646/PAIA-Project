@@ -8,7 +8,7 @@ the measurement integrates the readings over time, as Section 8 of the proposal 
 
 One kernel call uses far less energy than either source can resolve. The workload therefore repeats
 until it has run for about `duration` seconds, and the energy of that window is divided by the
-number of calls. Each measurement uses several windows and reports their median.
+number of calls. Each measurement uses `windows` windows, 3 by default, and reports their median.
 """
 
 import math

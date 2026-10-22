@@ -42,18 +42,20 @@ def inputs(tokens, selected, width, latents, index_dtype=torch.int64):
     return sparse_decode_inputs(shape, index_dtype)
 
 
-@pytest.mark.parametrize("backend", backends("torch", "triton", "cuda"))
+@pytest.mark.parametrize("backend", backends("torch", "openai", "triton", "cuda"))
 @pytest.mark.parametrize("index_dtype", [torch.int64, torch.int32], ids=["int64", "int32"])
 @pytest.mark.parametrize("sizes", SHAPES.values(), ids=SHAPES.keys())
 def test_matches_reference(backend, sizes, index_dtype):
-    if backend == "torch" and index_dtype == torch.int32:
-        pytest.skip("the reference backend only indexes with int64")
+    if backend in ("torch", "openai") and index_dtype == torch.int32:
+        pytest.skip(f"the {backend} backend only indexes with int64")
+    if backend == "openai" and sizes == SHAPES["k0"]:
+        pytest.skip("the OpenAI kernel does not compile for k = 0, because Triton rejects an empty arange")
     indices, values, weights = inputs(*sizes, index_dtype=index_dtype)
     output = load_backend(backend).sparse_decode(indices, values, weights)
     check_within_bound(output, sparse_decode_reference(indices, values, weights), f"{backend} {sizes}")
 
 
-@pytest.mark.parametrize("backend", backends("torch", "triton", "cuda"))
+@pytest.mark.parametrize("backend", backends("torch", "openai", "triton", "cuda"))
 def test_repeated_indices_are_summed(backend):
     # sae_lens never selects a latent twice for one token, but the kernel must still add every term.
     indices, values, weights = inputs(64, 32, 640, 50)
@@ -62,7 +64,7 @@ def test_repeated_indices_are_summed(backend):
     check_within_bound(output, sparse_decode_reference(indices, values, weights), backend)
 
 
-@pytest.mark.parametrize("backend", backends("triton", "cuda"))
+@pytest.mark.parametrize("backend", backends("openai", "triton", "cuda"))
 def test_deterministic(backend):
     indices, values, weights = inputs(*SHAPES["training"])
     kernel = load_backend(backend).sparse_decode

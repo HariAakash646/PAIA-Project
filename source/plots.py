@@ -28,16 +28,27 @@ TEXT_WIDTH = (21.0 - 2 * 1.9) / 2.54  # The text width in inches.
 # Each implementation has one fixed colour and marker in every figure, and the bars of a group follow
 # this order. The colours are soft tones that pass the colour-vision checks of the dataviz validator
 # for every combination that appears in one chart.
-ORDER = ("dense", "compiled", "torchsparse", "torch", "triton", "cuda")
+ORDER = ("dense", "compiled", "torchsparse", "sparsify", "torch", "openai", "triton", "cuda")
 COLORS = {
     "dense": "#5b8fd1",
     "compiled": "#d9a53c",
     "torchsparse": "#d9675f",
+    "sparsify": "#4a3aa7",
     "torch": "#e8865a",
+    "openai": "#b5579a",
     "triton": "#3fae8a",
     "cuda": "#8a7cc9",
 }
-MARKERS = {"dense": "s", "compiled": "v", "torchsparse": "P", "torch": "o", "triton": "^", "cuda": "D"}
+MARKERS = {
+    "dense": "s",
+    "compiled": "v",
+    "torchsparse": "P",
+    "sparsify": "X",
+    "torch": "o",
+    "openai": "h",
+    "triton": "^",
+    "cuda": "D",
+}
 INK = "#2b2a28"
 SECONDARY_INK = "#6b6a66"
 GRID = "#ecebe6"

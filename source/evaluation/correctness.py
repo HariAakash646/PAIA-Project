@@ -41,7 +41,7 @@ def check_within_bound(output: torch.Tensor, reference: Reference, label: str) -
         raise IncorrectOutput(f"{label}: shape {tuple(output.shape)}, expected {expected}")
 
     error = (output.double() - reference.value).abs()
-    # The small constant only matters where every product is exactly zero, so the bound is zero too.
+    # The small constant changes the comparison only where every product is zero, so the bound is zero too.
     outside = error > reference.bound + 1e-30
     if outside.any():
         position = tuple(outside.nonzero()[0].tolist())

@@ -34,7 +34,7 @@ from source.evaluation.tables import Column, Table, number
 from source.evaluation.timing import TimingProtocol, measure
 
 TABLE = Table(
-    Column("shape", 13),
+    Column("shape", 14),
     Column("B", 5),
     Column("K", 4),
     Column("D", 5),

@@ -44,7 +44,7 @@ TOP_KERNELS = 10
 TRACE_DIR = SCRATCH_DIR / "trace"
 
 TABLE = Table(
-    Column("shape", 13),
+    Column("shape", 14),
     Column("dead", 4, number(".1f")),
     Column("impl", 7),
     Column("status", 11),

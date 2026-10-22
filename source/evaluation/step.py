@@ -6,9 +6,10 @@ step is the forward pass, the backward pass, gradient clipping and an Adam updat
 random activations, so the base language model does not run.
 
 The implementations are the dense sae_lens step (B0), the same step under torch.compile (B1), the
-sae_lens step with sparse activations (B7), and the sparse step on each kernel backend. The speedup
-column is the dense time divided by the implementation's time. It can be compared with
-the ideal speedup 6 / (1 + 5 k / n) from Equation (4) of the proposal.
+sae_lens step with sparse activations (B7), the step of the sparsify library (B3), and the sparse
+step on each kernel backend, which includes the OpenAI kernels (B2) and the gather backend (B4). The
+speedup column is the dense time divided by the implementation's time. It can be compared with the
+ideal speedup 6 / (1 + 5 k / n) from Equation (4) of the proposal.
 """
 
 import gc
@@ -27,17 +28,20 @@ from source.evaluation.environment import collect_environment
 from source.evaluation.records import save_run
 from source.evaluation.tables import Column, Table, number
 from source.evaluation.timing import TimingProtocol, measure
-from source.sae import COMPILED, DENSE, SAE_LENS_IMPLEMENTATIONS, TORCH_SPARSE, training_sae_class
+from source.sae import COMPILED, DENSE, SAE_LENS_IMPLEMENTATIONS, SPARSIFY, TORCH_SPARSE, training_sae_class
 
 LEARNING_RATE = 2e-4
 MAX_GRADIENT_NORM = 1.0
+
+# The name of the profiler range around the gradient clipping. The stage breakdown reads it.
+CLIPPING = "gradient clipping"
 
 # The compile mode of baseline B1. It autotunes the matrix products and records CUDA graphs, which
 # replay the kernels of a step with one launch.
 COMPILE_MODE = "max-autotune"
 
 TABLE = Table(
-    Column("shape", 13),
+    Column("shape", 14),
     Column("d_in", 5),
     Column("d_sae", 6),
     Column("k", 4),
@@ -65,7 +69,7 @@ def run_step_benchmark(
     """
     Benchmarks the training step and returns one record per shape, dead fraction and implementation.
 
-    A nonzero dead fraction marks that share of the latents as dead, which turns on the AuxK loss. If
+    A nonzero dead fraction marks that share of the latents as dead, which enables the AuxK loss. If
     `energy` is None, the benchmark skips the energy measurement. If `results` is a directory, the run
     is saved there.
     """
@@ -184,6 +188,11 @@ def measure_step(implementation, shape, dead_fraction, protocol, meter, energy) 
 
 def build_step(implementation: str, shape: SAEShape, dead_fraction: float) -> Callable[[], None]:
     """Creates an SAE, an optimizer and a batch of random inputs, and returns one training step on them."""
+    if implementation == SPARSIFY:
+        from baseline.sparsify import build_step as build_sparsify_step
+
+        return build_sparsify_step(shape, dead_fraction, LEARNING_RATE, MAX_GRADIENT_NORM)
+
     config = TopKTrainingSAEConfig(
         d_in=shape.d_in,
         d_sae=shape.d_sae,
@@ -216,7 +225,8 @@ def build_step(implementation: str, shape: SAEShape, dead_fraction: float) -> Ca
             torch.compiler.cudagraph_mark_step_begin()
         output = forward(step_input)
         output.loss.backward()
-        torch.nn.utils.clip_grad_norm_(sae.parameters(), MAX_GRADIENT_NORM)
+        with torch.profiler.record_function(CLIPPING):
+            torch.nn.utils.clip_grad_norm_(sae.parameters(), MAX_GRADIENT_NORM)
         optimizer.step()
         optimizer.zero_grad()
 

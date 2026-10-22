@@ -1,9 +1,12 @@
 """
 SAE shapes that the kernels are tested and benchmarked on.
 
-Table 2 of the proposal defines four target configurations, C1 to C4, one for each base model width.
-The development shapes are the ones the first kernels were tuned on. They use Gemma 3 270M, which has
-d_in = 640, with a dictionary of 16k or 64k latents.
+Every shape is named after its sizes. The name d640-n16k-k32 has d_in = 640, d_sae = 16 x 1024 and
+k = 32.
+
+Table 2 of the proposal defines four target configurations, which it calls C1 to C4, one for each
+base model width. The development shapes are the ones the first kernels were tuned on. They use
+Gemma 3 270M, which has d_in = 640, with a dictionary of 16k or 64k latents.
 """
 
 from collections.abc import Iterable
@@ -53,21 +56,21 @@ class SAEShape:
 
 
 PROPOSAL_CONFIGS: tuple[SAEShape, ...] = (
-    SAEShape("C1", d_in=640, d_sae=20_480, k=32, base_model="Gemma 3 270M"),
-    SAEShape("C2", d_in=1024, d_sae=32_768, k=32, base_model="Qwen3 0.6B"),
-    SAEShape("C3", d_in=1152, d_sae=36_864, k=32, base_model="Gemma 3 1B"),
-    SAEShape("C4", d_in=2048, d_sae=32_768, k=64, base_model="Qwen3 1.7B"),
+    SAEShape("d640-n20k-k32", d_in=640, d_sae=20_480, k=32, base_model="Gemma 3 270M"),
+    SAEShape("d1024-n32k-k32", d_in=1024, d_sae=32_768, k=32, base_model="Qwen3 0.6B"),
+    SAEShape("d1152-n36k-k32", d_in=1152, d_sae=36_864, k=32, base_model="Gemma 3 1B"),
+    SAEShape("d2048-n32k-k64", d_in=2048, d_sae=32_768, k=64, base_model="Qwen3 1.7B"),
 )
 
 DEVELOPMENT_SHAPES: tuple[SAEShape, ...] = (
-    SAEShape("n16k-k32", d_in=640, d_sae=16_384, k=32),
-    SAEShape("n16k-k64", d_in=640, d_sae=16_384, k=64),
-    SAEShape("n16k-k128", d_in=640, d_sae=16_384, k=128),
-    SAEShape("n64k-k64", d_in=640, d_sae=65_536, k=64),
+    SAEShape("d640-n16k-k32", d_in=640, d_sae=16_384, k=32),
+    SAEShape("d640-n16k-k64", d_in=640, d_sae=16_384, k=64),
+    SAEShape("d640-n16k-k128", d_in=640, d_sae=16_384, k=128),
+    SAEShape("d640-n64k-k64", d_in=640, d_sae=65_536, k=64),
 )
 
 # The AuxK loss decodes d_in / 2 = 320 dead latents per token, so the decoder also runs with k = 320.
-AUXK_SHAPES: tuple[SAEShape, ...] = (SAEShape("n16k-auxk320", d_in=640, d_sae=16_384, k=320),)
+AUXK_SHAPES: tuple[SAEShape, ...] = (SAEShape("d640-n16k-k320", d_in=640, d_sae=16_384, k=320),)
 
 SHAPE_SETS: dict[str, tuple[SAEShape, ...]] = {
     "proposal": PROPOSAL_CONFIGS,
@@ -80,7 +83,7 @@ def resolve_shapes(names: Iterable[str]) -> list[SAEShape]:
     """
     Turns a list of names into shapes, keeping their order.
 
-    A name can be a shape set, such as "dev", or a single shape, such as "C2".
+    A name can be a shape set, such as "dev", or a single shape, such as "d1024-n32k-k32".
     """
     shapes = {shape.name: shape for group in SHAPE_SETS.values() for shape in group}
     resolved: list[SAEShape] = []

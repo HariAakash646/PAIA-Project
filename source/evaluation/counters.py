@@ -13,7 +13,7 @@ the GTX 1080 Ti. The proposal plans these measurements on an RTX 3070 laptop and
 For each backend and shape, this module starts a child process under `ncu`. The child calls the
 kernel twice untraced, so that compilation and caching happen outside the measurement, and once
 between cudaProfilerStart and cudaProfilerStop. Nsight Compute measures every kernel in that range.
-The reference backend runs several kernels per call, and their counters are added up.
+The gather backend runs more than one kernel per call, and their counters are added up.
 
 Nsight Compute flushes the L2 cache before each kernel by default, so every kernel starts with a cold
 cache. In a training step, the kernels that run in between evict most of the cache too.
@@ -63,7 +63,7 @@ UNITS = {
 }
 
 TABLE = Table(
-    Column("shape", 13),
+    Column("shape", 14),
     Column("backend", 7),
     Column("status", 11),
     Column("kernels", 7, number("d")),

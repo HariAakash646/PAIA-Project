@@ -105,12 +105,12 @@ def build_runner_config(settings: TrainingSettings) -> LanguageModelSAERunnerCon
         model_name=settings.model,
         model_class_name="AutoModelForCausalLM",
         hook_name=settings.hook_name,
-        # UNSURE 1: whether the base model should run in bfloat16.
-        model_from_pretrained_kwargs={"dtype": "bfloat16"},
+        # The base model runs in float32, the same dtype as the SAE and the activation buffer.
+        model_from_pretrained_kwargs={"dtype": "float32"},
         # The dataset path is only saved as a label. The data comes from load_training_stream.
         dataset_path=DATASET,
         context_size=settings.context_size,
-        # UNSURE 2: whether to prepend a BOS token to every sequence.
+        # sae_lens puts a <bos> token at the start of every context window.
         prepend_bos=True,
         # Special tokens such as BOS have very large activation norms, so they are left out.
         exclude_special_tokens=True,

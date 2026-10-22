@@ -1,4 +1,4 @@
-"""Helpers that the test modules share for running a test on several backends."""
+"""Helpers that the test modules share for running a test on more than one backend."""
 
 import pytest
 
