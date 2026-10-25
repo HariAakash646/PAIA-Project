@@ -4,6 +4,9 @@
 #   scripts/train.sh --no-wandb
 #   STORAGE=/mnt/hdd/fsae scripts/train.sh
 #   MODELS="gemma-270m" IMPLEMENTATIONS="dense triton" TOKENS=2097152 scripts/train.sh
+#   FSAE_NCU=/opt/nvidia/nsight-compute/2025.1.1/ncu scripts/train.sh
+# The gather step, torch, is left out by default. With AuxK it builds a tensor of tokens x d_in / 2 x
+# d_in floats, which is 34.36 GB for Qwen3 1.7B. Add it to IMPLEMENTATIONS to train it anyway.
 # STORAGE is a directory on a larger disk. If it is set, the base models, WikiText, the finished
 # SAEs, the wandb files and the finished activation caches go under it. Otherwise they go to scratch/
 # and to the usual Hugging Face cache. The script deletes nothing, so a machine without a network
@@ -24,7 +27,7 @@
 # removed after them. The original stays in the Hugging Face cache on the larger disk.
 #
 # With the defaults, the cache in use is at most 8.59 GB, for Qwen3 1.7B. STORAGE ends up holding
-# 36.44 GB, which is the four base models (8.20 GB), all 24 SAEs (7.50 GB), the four caches
+# 35.19 GB, which is the four base models (8.20 GB), all 20 SAEs (6.25 GB), the four caches
 # (20.42 GB) and WikiText (0.32 GB), plus wandb's copies of the SAEs if wandb is on. The log of each
 # step is in logs/train/. Each training run saves its step times, energy and evaluations to
 # results/train/, and the kernel counters go to results/counters/.
@@ -35,7 +38,7 @@ cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 export PYTHONUNBUFFERED=1
 
 MODELS="${MODELS:-gemma-270m qwen-0.6b gemma-1b qwen-1.7b}"
-IMPLEMENTATIONS="${IMPLEMENTATIONS:-dense compiled openai torch triton cuda}"
+IMPLEMENTATIONS="${IMPLEMENTATIONS:-dense compiled openai triton cuda}"
 TOKENS="${TOKENS:-1048576}"
 
 if [[ -n "${STORAGE:-}" ]]; then
@@ -167,8 +170,11 @@ for model in $MODELS; do
 done
 
 # Nsight Compute replays each kernel many times to read its hardware counters, so the counters are
-# read in a separate benchmark after training. It needs ncu on PATH and permission to read counters.
-if command -v ncu >/dev/null; then
+# read in a separate benchmark after training. It needs permission to read counters, and the ncu of
+# Nsight Compute in FSAE_NCU or on PATH. Another program called ncu can come first on PATH, such as
+# the npm-check-updates package of Node.js, so FSAE_NCU names the binary to use.
+export FSAE_NCU="${FSAE_NCU:-$(command -v ncu || true)}"
+if [[ -x "$FSAE_NCU" ]]; then
     log="logs/train/counters-$(date -u +%Y%m%dT%H%M%SZ).log"
     echo "reading the kernel counters, log in $log"
     if ! uv run --frozen fsae counters --shapes proposal dev auxk >"$log" 2>&1; then
@@ -176,7 +182,7 @@ if command -v ncu >/dev/null; then
         failed+=("counters")
     fi
 else
-    echo "ncu is not on PATH, so the kernel counters were not read"
+    echo "ncu is not on PATH and FSAE_NCU is not set, so the kernel counters were not read"
 fi
 
 du -sh "$scratch"/train/* 2>/dev/null || true

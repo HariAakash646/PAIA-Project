@@ -44,7 +44,7 @@ GPU.
 | `uv run fsae step` | times a full training step and measures its energy and memory | `results/step/*.json` |
 | `uv run fsae trace` | records the training step with Nsight Systems | `results/trace/*.json`, `scratch/trace/*.nsys-rep` |
 | `uv run fsae stages` | splits the kernel time of the training step into the six products and the other stages, with the PyTorch profiler | `results/stages/*.json` |
-| `uv run fsae counters` | reads memory traffic and cache hits with Nsight Compute | `results/counters/*.json` |
+| `uv run fsae counters` | reads memory traffic and cache hits with Nsight Compute, from the `ncu` in `FSAE_NCU` or on PATH | `results/counters/*.json` |
 | `uv run fsae train` | trains an SAE on Gemma 3 270M with sae_lens | `scratch/train/` |
 | `uv run fsae plot` | draws figures from the newest results | `docs/figures/*.pdf` |
 | `typst compile docs/report.typ` | builds the report | `docs/report.pdf` |
