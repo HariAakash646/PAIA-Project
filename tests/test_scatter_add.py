@@ -100,6 +100,15 @@ def test_every_token_selects_one_row(backend):
     check_within_bound(output, reference(indices, values, activations, rows), backend)
 
 
+@requires("cuda")
+def test_cuda_deterministic():
+    # The CUDA kernel adds the terms of each row in position order, with no atomics. The other
+    # backends add atomically, so their results can differ between runs.
+    arguments = inputs(*SHAPES["auxk"])
+    kernel = load_backend("cuda").scatter_add
+    assert torch.equal(kernel(*arguments), kernel(*arguments))
+
+
 def bad_inputs(case: str) -> tuple:
     indices, values, activations, rows = inputs(8, 16, 640, 100)
     cases = {
