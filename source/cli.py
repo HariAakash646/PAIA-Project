@@ -1,0 +1,239 @@
+"""
+The `fsae` command. Run `uv run fsae <command> --help` for the options of each command.
+
+env       prints the environment record that every result file contains
+validate  compares one training step of a backend with sae_lens's dense step
+kernels   runs the kernel microbenchmarks (E2), checking each kernel against a float64 reference
+step      runs the training-step benchmark (E3) against the dense baseline
+trace     traces the training step with Nsight Systems: launches, idle time, largest kernels
+stages    splits the kernel time of the training step into the products and the other stages
+counters  reads the DRAM traffic, L2 hit rate and occupancy of the kernels with Nsight Compute
+train     trains an SAE end to end with sae_lens (E4)
+plot      draws the report figures from benchmark results
+"""
+
+import argparse
+import os
+from pathlib import Path
+
+from source.backends import BACKEND_NAMES
+from source.configs import SHAPE_SETS, resolve_shapes
+from source.paths import FIGURES_DIR, RESULTS_DIR
+from source.sae import IMPLEMENTATIONS, SPARSIFY
+
+SHAPES_HELP = f"shape sets ({', '.join(SHAPE_SETS)}) or shape names (d640-n20k-k32, d640-n16k-k64, ...)"
+
+
+def main(arguments: list[str] | None = None) -> None:
+    # The CUDA caching allocator reads this variable when it starts, so it is set before any CUDA work.
+    # Expandable segments let the allocator grow its blocks instead of fragmenting memory at large d_sae.
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+    parser = argparse.ArgumentParser(prog="fsae", description="Fused SAE kernels and their evaluation.")
+    commands = parser.add_subparsers(required=True, metavar="command")
+
+    env = commands.add_parser("env", help="print the environment record")
+    env.set_defaults(command=run_env)
+
+    validate = commands.add_parser("validate", help="check a training step against sae_lens")
+    validate.add_argument("backend", choices=BACKEND_NAMES)
+    validate.add_argument("--d-in", type=int, default=640)
+    validate.add_argument("--d-sae", type=int, default=16_384)
+    validate.add_argument("-k", type=int, default=64)
+    validate.set_defaults(command=run_validate)
+
+    kernels = commands.add_parser("kernels", help="kernel microbenchmarks (E2)")
+    kernels.add_argument("--backends", nargs="+", default=list(BACKEND_NAMES), choices=BACKEND_NAMES)
+    kernels.add_argument("--baseline", default="torch", choices=BACKEND_NAMES, help="speedup denominator")
+    kernels.add_argument("--shapes", nargs="+", default=["dev", "auxk"], help=SHAPES_HELP)
+    kernels.add_argument("--index-dtype", default="int64", choices=["int32", "int64"])
+    add_measurement_arguments(kernels)
+    kernels.set_defaults(command=run_kernels)
+
+    step = commands.add_parser("step", help="training-step benchmark (E3)")
+    step.add_argument("--implementations", nargs="+", default=["dense", "triton"], choices=IMPLEMENTATIONS)
+    step.add_argument("--shapes", nargs="+", default=["dev"], help=SHAPES_HELP)
+    step.add_argument("--dead-fractions", nargs="+", type=float, default=[0.0, 0.3])
+    add_measurement_arguments(step)
+    step.set_defaults(command=run_step)
+
+    trace = commands.add_parser("trace", help="Nsight Systems trace of the training step")
+    trace.add_argument("--implementations", nargs="+", default=["dense", "triton"], choices=IMPLEMENTATIONS)
+    trace.add_argument("--shapes", nargs="+", default=["dev"], help=SHAPES_HELP)
+    trace.add_argument("--dead-fractions", nargs="+", type=float, default=[0.0, 0.3])
+    trace.add_argument("--steps", type=int, default=10, help="traced steps per implementation (default: 10)")
+    add_output_arguments(trace)
+    trace.set_defaults(command=run_trace)
+
+    stages = commands.add_parser("stages", help="kernel time of the training step by stage")
+    stages.add_argument("--implementations", nargs="+", default=["dense", "triton"], choices=IMPLEMENTATIONS)
+    stages.add_argument("--shapes", nargs="+", default=["dev"], help=SHAPES_HELP)
+    stages.add_argument("--dead-fractions", nargs="+", type=float, default=[0.0, 0.3])
+    stages.add_argument("--steps", type=int, default=5, help="profiled steps per implementation (default: 5)")
+    add_output_arguments(stages)
+    stages.set_defaults(command=run_stages)
+
+    counters = commands.add_parser("counters", help="Nsight Compute counters of the kernels")
+    counters.add_argument("--backends", nargs="+", default=list(BACKEND_NAMES), choices=BACKEND_NAMES)
+    counters.add_argument("--shapes", nargs="+", default=["dev", "auxk"], help=SHAPES_HELP)
+    counters.add_argument("--index-dtype", default="int64", choices=["int32", "int64"])
+    add_output_arguments(counters)
+    counters.set_defaults(command=run_counters)
+
+    train = commands.add_parser("train", help="train an SAE end to end (E4)")
+    # The sparsify step does not run inside sae_lens's training runner, so it cannot train here.
+    trainable = [name for name in IMPLEMENTATIONS if name != SPARSIFY]
+    train.add_argument("--implementation", default="dense", choices=trainable)
+    train.add_argument("--training-tokens", type=int, default=2_000_000)
+    train.add_argument("--no-wandb", action="store_true", help="do not log to Weights & Biases")
+    train.set_defaults(command=run_train)
+
+    plot = commands.add_parser("plot", help="draw the report figures from benchmark results")
+    plot.add_argument(
+        "runs", nargs="*", type=Path, help="result files (default: the latest of each benchmark)"
+    )
+    plot.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
+    plot.add_argument("--out", type=Path, default=FIGURES_DIR)
+    plot.set_defaults(command=run_plot)
+
+    options = parser.parse_args(arguments)
+    options.command(options)
+
+
+def add_measurement_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--warmup", type=int, default=3, help="untimed repetitions (default: 3)")
+    parser.add_argument("--repetitions", type=int, default=10, help="timed repetitions (default: 10)")
+    parser.add_argument("--energy-windows", type=int, default=3, help="energy windows (default: 3)")
+    parser.add_argument(
+        "--energy-duration", type=float, default=1.0, help="seconds per energy window (default: 1)"
+    )
+    parser.add_argument("--no-energy", action="store_true", help="skip the energy measurement")
+    add_output_arguments(parser)
+
+
+def add_output_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
+    parser.add_argument("--no-save", action="store_true", help="print the table without saving the run")
+
+
+def energy_protocol(options: argparse.Namespace):
+    from source.evaluation.energy import EnergyProtocol
+
+    return None if options.no_energy else EnergyProtocol(options.energy_windows, options.energy_duration)
+
+
+# Each command imports its modules inside the function, so `fsae env` does not load sae_lens.
+
+
+def run_env(options: argparse.Namespace) -> None:
+    from source.evaluation.environment import collect_environment
+
+    print(collect_environment())
+
+
+def run_validate(options: argparse.Namespace) -> None:
+    from sae_lens import TopKTrainingSAEConfig
+
+    from source.sae.validation import compare_with_sae_lens
+
+    config = TopKTrainingSAEConfig(
+        d_in=options.d_in, d_sae=options.d_sae, k=options.k, dtype="float32", device="cuda"
+    )
+    comparison = compare_with_sae_lens(options.backend, config)
+    print(comparison)
+    raise SystemExit(0 if comparison.passed else 1)
+
+
+def run_kernels(options: argparse.Namespace) -> None:
+    import torch
+
+    from source.evaluation.kernels import run_kernel_benchmark
+    from source.evaluation.timing import TimingProtocol
+
+    records = run_kernel_benchmark(
+        backends=options.backends,
+        shapes=resolve_shapes(options.shapes),
+        baseline=options.baseline,
+        protocol=TimingProtocol(options.warmup, options.repetitions),
+        energy=energy_protocol(options),
+        index_dtype=getattr(torch, options.index_dtype),
+        results=None if options.no_save else options.results_dir,
+    )
+    # The job fails if any kernel gave a wrong answer.
+    raise SystemExit(1 if any(record["status"] == "incorrect" for record in records) else 0)
+
+
+def run_step(options: argparse.Namespace) -> None:
+    from source.evaluation.step import run_step_benchmark
+    from source.evaluation.timing import TimingProtocol
+
+    run_step_benchmark(
+        implementations=options.implementations,
+        shapes=resolve_shapes(options.shapes),
+        dead_fractions=options.dead_fractions,
+        protocol=TimingProtocol(options.warmup, options.repetitions),
+        energy=energy_protocol(options),
+        results=None if options.no_save else options.results_dir,
+    )
+
+
+def run_trace(options: argparse.Namespace) -> None:
+    from source.evaluation.trace import run_trace_benchmark
+
+    run_trace_benchmark(
+        implementations=options.implementations,
+        shapes=resolve_shapes(options.shapes),
+        dead_fractions=options.dead_fractions,
+        steps=options.steps,
+        results=None if options.no_save else options.results_dir,
+    )
+
+
+def run_stages(options: argparse.Namespace) -> None:
+    from source.evaluation.stages import run_stage_benchmark
+
+    run_stage_benchmark(
+        implementations=options.implementations,
+        shapes=resolve_shapes(options.shapes),
+        dead_fractions=options.dead_fractions,
+        steps=options.steps,
+        results=None if options.no_save else options.results_dir,
+    )
+
+
+def run_counters(options: argparse.Namespace) -> None:
+    import torch
+
+    from source.evaluation.counters import run_counter_benchmark
+
+    run_counter_benchmark(
+        backends=options.backends,
+        shapes=resolve_shapes(options.shapes),
+        index_dtype=getattr(torch, options.index_dtype),
+        results=None if options.no_save else options.results_dir,
+    )
+
+
+def run_train(options: argparse.Namespace) -> None:
+    from source.train import TrainingSettings, exit_without_teardown, train
+
+    settings = TrainingSettings(
+        implementation=options.implementation,
+        training_tokens=options.training_tokens,
+        log_to_wandb=not options.no_wandb,
+    )
+    train(settings)
+    exit_without_teardown()
+
+
+def run_plot(options: argparse.Namespace) -> None:
+    from source.plots import latest_runs, plot_run
+
+    runs = options.runs or latest_runs(options.results_dir)
+    for run in runs:
+        for path in plot_run(run, options.out):
+            print(f"wrote {path}")
+
+
+if __name__ == "__main__":
+    main()
