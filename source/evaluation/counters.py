@@ -10,7 +10,9 @@ Reading the counters needs permission. On ada the driver allows it only for admi
 Nsight Compute stops with ERR_NVGPUCTRPERM. Nsight Compute also does not support Pascal GPUs such as
 the GTX 1080 Ti. The proposal plans these measurements on an RTX 3070 laptop and a Colab T4.
 
-For each backend and shape, this module starts a child process under `ncu`. The child calls the
+For each backend and shape, this module starts a child process under `ncu`, or under the binary that
+the FSAE_NCU environment variable names. A machine can have another program called ncu on its PATH,
+such as the npm-check-updates package of Node.js. The child calls the
 kernel twice untraced, so that compilation and caching happen outside the measurement, and once
 between cudaProfilerStart and cudaProfilerStop. Nsight Compute measures every kernel in that range.
 The gather backend runs more than one kernel per call, and their counters are added up.
@@ -20,6 +22,7 @@ cache. In a training step, the kernels that run in between evict most of the cac
 """
 
 import csv
+import os
 import shutil
 import subprocess
 import sys
@@ -39,6 +42,10 @@ from source.evaluation.tables import Column, Table, number
 from source.paths import SCRATCH_DIR
 
 COUNTER_DIR = SCRATCH_DIR / "counters"
+
+# The Nsight Compute binary, such as /opt/nvidia/nsight-compute/2025.1.1/ncu. If FSAE_NCU is not set,
+# the ncu on PATH is used.
+NCU = os.environ.get("FSAE_NCU") or shutil.which("ncu")
 
 # The counters to read. Achieved occupancy is the share of the GPU's warp slots in use.
 METRICS = {
@@ -91,8 +98,10 @@ def run_counter_benchmark(
     Each record also holds the two byte models of the kernel benchmark, so the measured DRAM traffic
     can be compared with them. If `results` is a directory, the run is saved there.
     """
-    if shutil.which("ncu") is None:
-        raise RuntimeError("ncu is not on PATH. It comes with the CUDA toolkit.")
+    if NCU is None:
+        raise RuntimeError("ncu is not on PATH and FSAE_NCU is not set. ncu comes with the CUDA toolkit.")
+    if not os.access(NCU, os.X_OK):
+        raise RuntimeError(f"{NCU} is not an executable file")
     environment = collect_environment()
     COUNTER_DIR.mkdir(parents=True, exist_ok=True)
     print(f"Nsight Compute counters of sparse_decode on {environment.gpu}")
@@ -146,7 +155,7 @@ def read_counters(backend: str, shape: SAEShape, index_dtype: torch.dtype) -> di
     """
     log = COUNTER_DIR / f"{backend}_{shape.name}.csv"
     command = [
-        "ncu",
+        NCU,
         "--profile-from-start",
         "off",
         "--clock-control",
