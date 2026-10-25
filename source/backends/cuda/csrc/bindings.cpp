@@ -1,7 +1,9 @@
-// The Python module of the CUDA kernels. Each kernel is defined in its own .cu file.
-
+#include "sparse_dot.h"
 #include <torch/extension.h>
 
+
+// A single module entry point lets operations live in separate translation
+// units.
 torch::Tensor sparse_decode(torch::Tensor indices, torch::Tensor values,
                             torch::Tensor weights);
 torch::Tensor scatter_add(torch::Tensor indices, torch::Tensor values,
@@ -14,4 +16,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
   module.def("scatter_add", &scatter_add,
              "Adds each token's input row, scaled by its values, into every row it selected.",
              py::arg("indices"), py::arg("values"), py::arg("inputs"), py::arg("rows"));
+  module.def("sparse_dot", &sparse_dot,
+             "Computes input dot products at selected weight rows only.",
+             py::arg("inputs"), py::arg("weights"), py::arg("indices"));
 }
