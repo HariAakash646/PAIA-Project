@@ -282,7 +282,8 @@ model does not run during the measurements.
   caption: [The four target configurations, one per base model width, and the four development
     shapes. Each name gives $d$, $n$ in units of 1024, and $k$. The latent tensor is the dense
     $B times n$ tensor at $B = 4096$ in 32-bit floats. The kernel benchmark uses the development
-    shapes, and the step benchmarks use all eight.],
+    shapes and `d640-n16k-k320`, which has the $k = 320$ of the AuxK term, and the step benchmarks
+    use all eight.],
 ) <shapes>
 
 = Setup <setup>
@@ -294,7 +295,8 @@ cache, and every result file records the GPU, the driver and the library version
 @platform. Work on the GPU is timed with CUDA events, which are timestamps the GPU records itself.
 Each measurement runs the work 3 times untimed and 10 times timed, and reports the median, the
 interquartile range and the coefficient of variation, which is the standard deviation divided by the
-mean.
+mean. A measurement meets the protocol when its coefficient of variation is at most 3% for time and
+at most 5% for energy.
 
 _Memory traffic._ `sparse_decode` does little arithmetic per byte, so its speed depends on the bytes
 it moves between DRAM and the chip. Timing alone cannot count those bytes, because the L2 cache
@@ -478,14 +480,14 @@ peak, so a large share of the weight rows comes from the L2 cache. An untested e
 order of the Triton programs. The grid runs every token on one block of 128 columns before it moves
 to the next block, and that block of the 16k-row weight matrix holds 8 MiB, close to the size of the
 L2 cache, so a row that a later token selects is often still cached. For the 64k-row matrix the
-block holds 32 MiB, and the `triton` bar falls to the peak. The OpenAI bars also count every
+block holds 32 MiB, and the `triton` bar falls to 658 GB/s, 7% above the peak. The OpenAI bars also count every
 selected row, although the kernel loads only about half of them, so they overstate its bandwidth by
 about a factor of two. The compulsory marks lie far below the peak, and only the counts of Nsight
 Compute would place the DRAM traffic between the two.
 
 The energy per call can be seen in @fig-kernel-energy. On every shape except `d640-n64k-k64`, the
 four backends have the same order by energy as by time. At `d640-n64k-k64` the OpenAI and `triton`
-times lie within 1% of each other, and the OpenAI kernel uses less energy.
+times differ by 1.1%, and the OpenAI kernel uses less energy.
 
 = Training Step <step>
 
@@ -708,9 +710,8 @@ than both the dense and the compiled step on every shape, and it has a lower pea
 dense step. The OpenAI and Triton kernels give step times within 15% of each other. Compilation
 speeds up the dense step by at most 17%, and the sparse-tensor option of `sae_lens` cannot train on
 the GPU. The `sparsify` step is the fastest step on most shapes, and with dead latents it skips the
-encoder half of the AuxK gradient. The measurement protocol requires latency to vary by at most 3%
-and energy by at most 5% between repetitions. Of the 111 completed measurements, 58 meet the latency
-limit, with the largest variation at 27% for the OpenAI `sparse_decode` on `d640-n16k-k320`, and 76
+encoder half of the AuxK gradient. Of the 111 completed measurements, 58 meet the time limit of
+@setup, with the largest variation at 27% for the OpenAI `sparse_decode` on `d640-n16k-k320`, and 76
 meet the energy limit, with the largest at 14% for the gather `sparse_decode` on `d640-n16k-k32`.
 
 == Limitations
@@ -718,16 +719,22 @@ meet the energy limit, with the largest at 14% for the gather `sparse_decode` on
 The kernel benchmark draws the indices uniformly at random, and the step benchmark selects latents
 with an untrained SAE. A trained SAE fires a few latents far more often than the rest, which would
 raise the cache reuse of `sparse_decode` and the number of atomic additions to the same row in
-`scatter_add`, so the kernel times hold for uniform indices only. The measurement protocol asks for
-at least 30 s of work per energy measurement, and the benchmarks use three windows of one second
-each, which leaves the variation above the 5% criterion in 35 measurements. The energy code does
+`scatter_add`, so the kernel times hold for uniform indices only. Each energy measurement takes the
+median of three windows of one second each, and 35 measurements vary by more than the 5% limit.
+The energy code does
 not record the GPU's temperature or throttling state, so a throttled run cannot be detected. Two
 runs of the kernel benchmark on the same node, five minutes apart, agree within 5% on 14 of the 20
 measurements, and differ by up to a factor of 1.65 for the OpenAI `sparse_decode` on
 `d640-n64k-k64`, so a single run does not separate kernels whose times lie close together. The
 step benchmark ran on one RTX 2080 Ti node, and the traces and the stage times on another node of
-the same model. The memory traffic is a range and not a measurement. All results come from one GPU
-model, so none covers the GTX 1080 Ti.
+the same model. An earlier run of the step benchmark on the second node agrees with the reported run
+within 5% on 16 of the 45 measurements that both runs contain, and the dense step at
+`d2048-n32k-k64` takes 1.21 times as long in the reported run. The speedups therefore compare steps
+within one run, and step times from different nodes are not comparable. The memory traffic is a
+range and not a measurement. All results come from one GPU model, so none covers the GTX 1080 Ti.
+No SAE has been trained with any of the steps, so the quality of a trained SAE, such as its fraction
+of variance explained, its number of dead latents and the increase in the loss of the base model,
+has not been measured.
 
 == Next Steps
 
