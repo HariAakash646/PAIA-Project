@@ -110,10 +110,3 @@ torch::Tensor sparse_decode(torch::Tensor indices, torch::Tensor values,
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return output;
 }
-
-// Move this to bindings.cpp once sparse_dot and scatter_add exist.
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
-  module.def("sparse_decode", &sparse_decode,
-             "Sums the selected weight rows of each token, scaled by their values.",
-             py::arg("indices"), py::arg("values"), py::arg("weights"));
-}
