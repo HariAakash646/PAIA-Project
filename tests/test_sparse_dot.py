@@ -22,6 +22,9 @@ SHAPES = {
     "width1152": (19, 32, 1152, 36_864),
     "width2048-auxk": (7, 1024, 2048, 32_768),
     "unaligned": (3, 17, 641, 1000),
+    # The kernel picks its slice width from the number of latents and the L2 size, so the shapes cover
+    # several numbers of latents.
+    "4k-latents": (64, 64, 640, 4096),
     "smallest": (1, 1, 1, 1),
     "short-width": (5, 7, 13, 10),
     "k0": (7, 0, 640, 100),
@@ -52,6 +55,22 @@ def test_repeated_indices_preserve_output_positions():
     output = load_backend("cuda").sparse_dot(x, weights, indices)
     check_sparse_dot(output, sparse_dot_reference(x, weights, indices), "repeated indices")
     assert torch.equal(output[:, 1::2], output[:, :1].expand(-1, indices[:, 1::2].shape[1]))
+
+
+@pytest.mark.parametrize("operand", ["inputs", "weights"])
+def test_misaligned_operands(operand):
+    # A matrix that starts 4 bytes into its storage cannot be read with float4 loads, so the kernel
+    # must fall back to scalar loads.
+    x, weights, indices = inputs((64, 64, 640, 100))
+    shifted = {"inputs": x, "weights": weights}[operand]
+    shifted = torch.cat([shifted.new_zeros(1), shifted.flatten()])[1:].view(shifted.shape)
+    assert shifted.is_contiguous() and shifted.data_ptr() % 16 != 0
+    if operand == "inputs":
+        x = shifted
+    else:
+        weights = shifted
+    output = load_backend("cuda").sparse_dot(x, weights, indices)
+    check_sparse_dot(output, sparse_dot_reference(x, weights, indices), f"misaligned {operand}")
 
 
 def test_deterministic():

@@ -29,6 +29,9 @@ SHAPES = {
     "smallest": (1, 1, 640, 16_384),
     # No size is a multiple of the block size.
     "unaligned": (3, 17, 641, 1_000),
+    # The CUDA kernel picks its slice width from the number of latents and the L2 size, so the shapes
+    # cover several numbers of latents.
+    "4k-latents": (64, 64, 640, 4_096),
     # With d_in = 1, one thread per block does any work.
     "d1": (5, 64, 1, 10),
     # With no selected latents, the output is all zeros.
@@ -53,6 +56,17 @@ def test_matches_reference(backend, sizes, index_dtype):
     indices, values, weights = inputs(*sizes, index_dtype=index_dtype)
     output = load_backend(backend).sparse_decode(indices, values, weights)
     check_within_bound(output, sparse_decode_reference(indices, values, weights), f"{backend} {sizes}")
+
+
+@pytest.mark.parametrize("backend", backends("torch", "openai", "triton", "cuda"))
+def test_misaligned_weights(backend):
+    # A weight matrix that starts 4 bytes into its storage cannot be read with float4 loads, so the
+    # CUDA kernel must fall back to scalar loads.
+    indices, values, weights = inputs(64, 32, 640, 100)
+    weights = torch.cat([weights.new_zeros(1), weights.flatten()])[1:].view(weights.shape)
+    assert weights.is_contiguous() and weights.data_ptr() % 16 != 0
+    output = load_backend(backend).sparse_decode(indices, values, weights)
+    check_within_bound(output, sparse_decode_reference(indices, values, weights), backend)
 
 
 @pytest.mark.parametrize("backend", backends("torch", "openai", "triton", "cuda"))
