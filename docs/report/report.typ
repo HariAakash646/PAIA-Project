@@ -255,14 +255,19 @@ takes a larger share once the arithmetic shrinks.
 
 = Data <data>
 
-The base model is Gemma 3 270M at layer 12, where $d = 640$. Its activations come from text in
-#link("https://huggingface.co/datasets/HuggingFaceFW/fineweb")[FineWeb], a dataset of English web
-pages that Hugging Face collected from Common Crawl, filtered for quality and deduplicated
-(#link("https://arxiv.org/abs/2406.17557")[Penedo et al., 2024]). The subset used is
-`sample-10BT`, a random sample of about 10 billion tokens. The text is streamed from Hugging Face
-during training, and the first 2,000 documents of the stream are held out for evaluation. The
-benchmarks of @kernels and @step use random inputs in place of model activations, so that the base
-model does not run during the measurements.
+One SAE is trained on the middle layer of each of the four base models in @shapes. With the layers
+numbered from 0, these are layer 9 of Gemma 3 270M, layer 14 of Qwen3 0.6B, layer 13 of Gemma 3 1B
+and layer 14 of Qwen3 1.7B. The text is
+#link("https://huggingface.co/datasets/Salesforce/wikitext")[WikiText-103], a set of 28,475
+Wikipedia articles that Wikipedia's editors rated as Good or Featured, with 103 million word tokens
+in its training split (#link("https://arxiv.org/abs/1609.07843")[Merity et al., 2016]). The raw
+version of the dataset is used, which keeps the original case and punctuation and does not replace
+rare words with an unknown token, and its empty lines are removed. Each base model runs once over
+1,048,576 tokens of the training split, and the activations of its middle layer are saved to disk
+in 32-bit floats, so every implementation trains on the same activations and the base model does
+not run during training. The evaluations during training run the base model on the validation
+split, which training does not read. The benchmarks of @kernels and @step use random inputs in place
+of model activations, so that the base model does not run during the measurements.
 
 #figure(
   table(
@@ -418,46 +423,61 @@ into 16 running dot products. In `scatter_add`, a program loads 128 entries of o
 once, and each loop step adds the scaled $16 times 128$ block into the 16 selected rows of the output
 with atomic additions, because two tokens can select the same row.
 
-_CUDA backend._ The CUDA backend implements `sparse_decode` in CUDA C++, compiled the first time it
-is called. The grid has one row of blocks per token and enough blocks across to cover $d$, with 128
-threads per block, and each thread computes one output element. Neighbouring threads read
+_CUDA backend._ The CUDA backend implements the three operations in CUDA C++, compiled the first
+time one of them is called. In `sparse_decode`, the grid has one row of blocks per token and enough
+blocks across to cover $d$, with 128 threads per block, and each thread computes one output element. Neighbouring threads read
 neighbouring columns of the same weight row, so the 128 loads of one loop step fall in one 512-byte
 stretch of DRAM, which the GPU reads in a few wide transactions. All threads of a block need the
 same indices and values, so the block copies them into shared memory 128 entries at a time. Each
 thread copies one entry, the block waits at a barrier until the copy is complete, every thread then
 reads the entries from shared memory, and the block waits again before the next copy. Threads whose
-column lies past $d$ still copy and wait, but they do not compute. No two threads write the same
-output, so the result is the same on every run. Triton needs a GPU of the Volta generation or
-newer, so only the gather and CUDA backends run on the GTX 1080 Ti.
+column lies past $d$ still copy and wait, but they do not compute.
 
-_Tests._ Every kernel output is compared with the same computation in 64-bit floats. A 32-bit kernel
-adds $k$ products, and whatever the order of the additions, rounding keeps its result within
+In `sparse_dot`, one warp of 32 threads computes each output element. The lanes of the warp walk
+the $d$ columns together, so neighbouring lanes read neighbouring columns of the input row and of
+the weight row, and a warp shuffle, which passes registers between the lanes of a warp, adds the 32
+partial sums. A block holds 4 warps, which take 4 consecutive selected latents of one token and so
+read the same input row. `scatter_add` groups the $B k$ selections by latent before it adds them,
+in place of atomic additions. A radix sort from CUB, NVIDIA's CUDA library of parallel primitives,
+orders the selections by latent, and a binary search finds where the run of each latent starts. The
+grid then has one row of blocks per latent and enough blocks across to cover $d$. Each thread sums
+the scaled input entries of its latent's selections in one column and writes that output element
+once. The sort is stable, so the selections of a latent are added in the same order on every run.
+In all three CUDA kernels no two threads write the same output, so each result is the same on every
+run. Triton needs a GPU of the Volta generation or newer, so only the gather and CUDA backends run
+on the GTX 1080 Ti.
+
+_Tests._ Every kernel output is compared with the same computation in 64-bit floats. A 32-bit
+`sparse_decode` adds $k$ products, and whatever the order of the additions, rounding keeps its
+result within
 $ |hat(y) - y| <= (k + 1) u sum_(j=1)^k |v_j w_j|, quad u = 2^(-24), $ <bound>
-of the exact sum, where $u$ is the rounding unit of 32-bit floats. A kernel that drops or repeats a
-term lies far outside this bound. The tests check every backend on eight shapes, including empty
-inputs, a width of one column and sizes that are not multiples of the block size, with 32-bit and
-64-bit indices. They also check that repeated indices are summed, that the OpenAI, Triton and CUDA
-`sparse_decode` give the same bits on every run, and that the CUDA kernel rejects invalid inputs.
-All 80 applicable tests pass. Of the 17 skipped tests, 16 give 32-bit indices to the gather and
-OpenAI backends, which take only 64-bit indices, and one gives $k = 0$ to the OpenAI `sparse_decode`,
-which Triton cannot compile because the kernel creates an empty range.
+of the exact sum, where $u$ is the rounding unit of 32-bit floats. The bound of `sparse_dot` has $d$
+in place of $k$, because each of its outputs sums $d$ products, and the bound of row $r$ of
+`scatter_add` has the number of selections of $r$ in place of $k$. A kernel that drops or repeats a
+term lies far outside this bound. The tests check `sparse_decode` and `scatter_add` on every
+backend, and `sparse_dot` on the CUDA backend, on shapes that include empty inputs, the
+$k_"aux" = 320$ of the AuxK term and sizes that are not multiples of the block size, with 32-bit
+and 64-bit indices. They also check that repeated indices are summed, that `scatter_add` is correct
+when every token selects the same row, that the OpenAI, Triton and CUDA `sparse_decode` and the
+CUDA `sparse_dot` and `scatter_add` give the same bits on every run, and that the CUDA kernels
+reject invalid inputs.
 
 == Results
 
 #figure(
-  image("figures/kernel_time.pdf", width: 100%),
+  image("../figures/kernel_time.pdf", width: 100%),
   caption: [Median time of one `sparse_decode` call, on a log scale. The whiskers mark the
     interquartile range.],
 ) <fig-kernel-time>
 
 #figure(
-  image("figures/kernel_bandwidth.pdf", width: 100%),
+  image("../figures/kernel_bandwidth.pdf", width: 100%),
   caption: [Effective bandwidth $Q_"eff" slash t$ of `sparse_decode`. The black marks are the
     compulsory bandwidth $Q_"min" slash t$, and the dashed line is the DRAM peak.],
 ) <fig-bandwidth>
 
 #figure(
-  image("figures/kernel_energy.pdf", width: 100%),
+  image("../figures/kernel_energy.pdf", width: 100%),
   caption: [Energy of one `sparse_decode` call.],
 ) <fig-kernel-energy>
 
@@ -581,7 +601,7 @@ loss is the fraction of variance unexplained and not @mse.
 == Results
 
 #figure(
-  image("figures/step_speedup.pdf", width: 100%),
+  image("../figures/step_speedup.pdf", width: 100%),
   caption: [Speedup over the dense `sae_lens` step. The black line in each group is $S_"ideal"$. The
     compiled step ran out of memory at `d640-n64k-k64`, and the gather step with AuxK on the three
     largest target configurations, so their bars are missing. The `torchsparse` step fails on every
@@ -589,7 +609,7 @@ loss is the fraction of variance unexplained and not @mse.
 ) <fig-speedup>
 
 #figure(
-  image("figures/step_energy.pdf", width: 100%),
+  image("../figures/step_energy.pdf", width: 100%),
   caption: [Energy of one training step.],
 ) <fig-step-energy>
 
@@ -721,7 +741,7 @@ latents.
 The kernel benchmark draws the indices uniformly at random, and the step benchmark selects latents
 with an untrained SAE. A trained SAE fires a few latents far more often than the rest, which would
 raise the cache reuse of `sparse_decode` and the number of atomic additions to the same row in
-`scatter_add`, so the kernel times hold for uniform indices only. Each energy measurement takes the
+the Triton `scatter_add`, so the kernel times hold for uniform indices only. Each energy measurement takes the
 median of three windows of one second each, and 45 measurements vary by more than the 5% limit. The
 energy code does not record the GPU's temperature or throttling state, so a throttled run cannot be
 detected. All benchmarks ran on one RTX 2080 Ti node. Two runs of the kernel benchmark on that
@@ -743,7 +763,7 @@ The current step leaves the encoder product, the top-k selection and the two den
 in their place, and @planned lists the current calls each one replaces. They are written in CUDA
 because Triton does not run on the GTX 1080 Ti, because the fused encoder selects from values held
 in registers, which needs unrolled comparisons that Triton does not express, and because the sorted
-accumulation uses CUB, a CUDA library. A second version of the fused encoder and the decoder
+accumulation uses CUB. A second version of the fused encoder and the decoder
 backward is planned in Triton, to compare the two languages on the same design.
 
 #figure(
@@ -755,9 +775,9 @@ backward is planned in Triton, to compare the two languages on the same design.
       [no],
     [sparse decoder], [`sparse_decode` in `SparseDecode.forward`], [a simpler version],
     [decoder backward], [`sparse_dot` and `scatter_add` in `SparseDecode.backward`],
-      [Triton, as two launches],
+      [Triton and CUDA, as separate operations],
     [encoder backward], [`sparse_decode`, `scatter_add` and `index_add_` in `SparseEncode.backward`],
-      [Triton, as three launches],
+      [Triton and CUDA, as separate operations],
     table.hline(stroke: 0.7pt),
   ),
   caption: [Planned kernels and the current calls they replace.],
@@ -795,9 +815,10 @@ more than one token selects next to each other.
 
 This kernel computes both decoder gradients of @mapping in one launch, because both read the same
 indices and the same gradient rows $g_t$. The decoder weight gradient adds $B k$ scaled rows into
-$n$ rows, and three strategies are planned for it. Atomic additions need no preparation. Sorting the
-$B k$ pairs by latent index with a radix sort from CUB and then summing each run of equal indices
-gives the same result on every run, and the average run holds $B k slash n$ updates, which is 8 at
+$n$ rows, and three strategies are planned for it. Atomic additions, which the Triton
+`scatter_add` uses, need no preparation. Sorting the $B k$ pairs by latent index with a radix sort
+from CUB and then summing each run of equal indices, which the CUDA `scatter_add` does, gives the
+same result on every run, and the average run holds $B k slash n$ updates, which is 8 at
 $B = 4096$, $k = 32$ and $n = 16,384$. Assigning each block a range of latent rows and summing their
 updates in shared memory suits a few latents that fire very often. The fastest strategy depends on
 how often each latent fires, so all three are measured.
@@ -825,8 +846,8 @@ JumpReLU, whose count varies, using buffers of fixed capacity.
       both unchanged],
     [Profilers], [Nsight Systems and Nsight Compute from the CUDA 12.6 toolkit],
     [Energy], [NVML through the `nvidia-ml-py` package],
-    [Base model], [Gemma 3 270M, layer 12],
-    [Text], [FineWeb, `sample-10BT`],
+    [Base models], [Gemma 3 270M, Qwen3 0.6B, Gemma 3 1B and Qwen3 1.7B, at the middle layer],
+    [Text], [WikiText-103, raw version],
     table.hline(stroke: 0.7pt),
   ),
   caption: [Hardware and software.],
@@ -844,5 +865,5 @@ Gao, L., la Tour, T. D., et al. (2024). Scaling and evaluating sparse autoencode
 Lieberum, T., Rajamanoharan, S., et al. (2024). Gemma Scope: Open Sparse Autoencoders Everywhere All
 At Once on Gemma 2. #link("https://arxiv.org/abs/2408.05147")[arXiv:2408.05147]
 
-Penedo, G., Kydlíček, H., et al. (2024). The FineWeb Datasets: Decanting the Web for the Finest Text
-Data at Scale. #link("https://arxiv.org/abs/2406.17557")[arXiv:2406.17557]
+Merity, S., Xiong, C., Bradbury, J., and Socher, R. (2016). Pointer Sentinel Mixture Models.
+#link("https://arxiv.org/abs/1609.07843")[arXiv:1609.07843]
