@@ -1,11 +1,15 @@
 """
 End-to-end SAE training with sae_lens, which is experiment E4 of the proposal.
 
-The base model runs next to the SAE. It reads text from FineWeb as a stream and writes activations
-into a shuffling buffer. Nothing goes to disk except the finished SAE, its checkpoints and the wandb
-logs, which are all under scratch/train/<implementation>/.
+The base model runs next to the SAE. It reads text from the training split of WikiText-103 as a
+stream and writes activations into a shuffling buffer. Nothing goes to disk except the finished SAE,
+its checkpoints and the wandb logs, which are all under scratch/train/<model>/<implementation>/.
+
+Each base model trains the SAE shape that the benchmarks use for it, from source/configs.py. The
+SAE runs on whichever CUDA device PyTorch sees first, so CUDA_VISIBLE_DEVICES selects the GPU.
 """
 
+import math
 import os
 import sys
 from dataclasses import dataclass
@@ -21,48 +25,119 @@ from sae_lens import (
     TrainingSAEConfig,
 )
 
+from source.backends import unavailable_reason
+from source.configs import PROPOSAL_CONFIGS, SAEShape
 from source.evaluation.step import COMPILE_MODE
 from source.paths import SCRATCH_DIR
 from source.sae import COMPILED, DENSE, SAE_LENS_IMPLEMENTATIONS, TORCH_SPARSE, training_sae_class
 from source.sae.validation import compare_with_sae_lens
 
-DATASET = "HuggingFaceFW/fineweb"
-DATASET_CONFIG = "sample-10BT"
+# The raw version keeps the original case and punctuation and has no <unk> tokens. Its training split
+# holds about 100 million words, and the validation and test splits are left out of training.
+DATASET = "Salesforce/wikitext"
+DATASET_CONFIG = "wikitext-103-raw-v1"
+
+
+@dataclass(frozen=True)
+class BaseModel:
+    """A Hugging Face base model and the SAE shape that the benchmarks use for it."""
+
+    hugging_face_id: str
+    shape: SAEShape
+
+
+# All four models have at least 18 layers, so layer 12 exists in each of them.
+BASE_MODELS: dict[str, BaseModel] = {
+    "gemma-270m": BaseModel("google/gemma-3-270m", PROPOSAL_CONFIGS[0]),
+    "qwen-0.6b": BaseModel("Qwen/Qwen3-0.6B", PROPOSAL_CONFIGS[1]),
+    "gemma-1b": BaseModel("google/gemma-3-1b-pt", PROPOSAL_CONFIGS[2]),
+    "qwen-1.7b": BaseModel("Qwen/Qwen3-1.7B", PROPOSAL_CONFIGS[3]),
+}
+
+# Training metrics are logged every 10 steps, and the evaluations run every 100 logs.
+WANDB_LOG_FREQUENCY = 10
+EVALUATIONS_EVERY_N_LOGS = 100
+EVALUATION_INTERVAL = WANDB_LOG_FREQUENCY * EVALUATIONS_EVERY_N_LOGS
 
 
 @dataclass(frozen=True)
 class TrainingSettings:
     # "dense", "compiled" or "torchsparse", which run sae_lens's own SAE, or the name of a kernel backend.
     implementation: str = DENSE
-    model: str = "google/gemma-3-270m"
+    # A key of BASE_MODELS. It sets the Hugging Face model and the SAE's d_in, d_sae and k.
+    model: str = "gemma-270m"
     layer: int = 12
-    # The hidden size of Gemma 3 270M.
-    d_in: int = 640
-    d_sae: int = 16_384
-    # The number of active latents per token, which is also the L0.
-    k: int = 64
     # Tokens per sequence.
     context_size: int = 1024
-    # Sequences per forward pass of the base model.
+    # Sequences per forward pass of the base model. Lower it if the base model runs out of memory.
     store_batch_size_prompts: int = 8
-    # The buffer holds 128 x 1024 tokens, which is about 0.34 GB.
+    # The buffer holds n_batches_in_buffer x context_size tokens of d_in floats, which is 0.34 GB for
+    # Gemma 3 270M and 1.07 GB for Qwen3 1.7B at the defaults.
     n_batches_in_buffer: int = 128
-    # Two million tokens is a smoke test. A full run uses 100 million.
-    training_tokens: int = 2_000_000
+    # 2,500 steps of 4096 tokens are 10,240,000 tokens.
+    training_steps: int = 2_500
     # Use 2048 when d_sae = 65_536.
     train_batch_size_tokens: int = 4096
-    # The learning rate is roughly 2e-4 / sqrt(d_sae / 16384).
-    lr: float = 2e-4
-    lr_warm_up_steps: int = 1_000
-    # A full run of 100 million tokens has 24,414 steps. The learning rate decays linearly over the
-    # last 5,000, which is about 20%.
-    lr_decay_steps: int = 5_000
-    # The first documents of the stream are kept out of training so that they can be used for evaluation.
-    held_out_documents: int = 2_000
-    # Logging to wandb needs `wandb login` first.
+    # None sets the learning rate to 2e-4 / sqrt(d_sae / 16384).
+    lr: float | None = None
+    # The learning rate rises linearly over the first 4% of the steps and decays linearly over the
+    # last 20%.
+    lr_warm_up_steps: int = 100
+    lr_decay_steps: int = 500
+    # sae_lens counts a latent as dead after this many steps without firing. The AuxK loss trains
+    # only dead latents, so it stays zero in a run that is not longer than this window.
+    dead_feature_window: int = 1_000
+    # Logging to wandb needs `wandb login` first. sae_lens runs its evaluations only when it logs to
+    # wandb, so a run without wandb reports no reconstruction quality.
     log_to_wandb: bool = True
-    wandb_project: str = "gemma3-270m-saes"
+    wandb_project: str = "fused-sae-baselines"
     seed: int = 42
+
+    def __post_init__(self):
+        if self.model not in BASE_MODELS:
+            raise ValueError(f"unknown model {self.model!r}. Known models are {', '.join(BASE_MODELS)}.")
+        if self.dead_feature_window >= self.training_steps:
+            raise ValueError(
+                f"{self.training_steps} steps do not exceed the dead feature window of "
+                f"{self.dead_feature_window}, so no latent can die and the AuxK loss stays zero"
+            )
+        # sae_lens orders its schedulers by the milestones warm-up and steps - decay. If the two
+        # phases overlap, the milestones are out of order and the warm-up never runs.
+        if self.lr_warm_up_steps + self.lr_decay_steps > self.training_steps:
+            raise ValueError(
+                f"a warm-up of {self.lr_warm_up_steps} steps and a decay of {self.lr_decay_steps} "
+                f"steps do not fit in {self.training_steps} steps"
+            )
+        if self.training_steps < EVALUATION_INTERVAL:
+            raise ValueError(
+                f"the evaluations run every {EVALUATION_INTERVAL} steps, so a run of "
+                f"{self.training_steps} steps has none"
+            )
+
+    @property
+    def base_model(self) -> BaseModel:
+        return BASE_MODELS[self.model]
+
+    @property
+    def d_in(self) -> int:
+        return self.base_model.shape.d_in
+
+    @property
+    def d_sae(self) -> int:
+        return self.base_model.shape.d_sae
+
+    @property
+    def k(self) -> int:
+        """The number of active latents per token, which is also the L0."""
+        return self.base_model.shape.k
+
+    @property
+    def learning_rate(self) -> float:
+        return self.lr if self.lr is not None else 2e-4 / math.sqrt(self.d_sae / 16_384)
+
+    @property
+    def training_tokens(self) -> int:
+        return self.training_steps * self.train_batch_size_tokens
 
     @property
     def hook_name(self) -> str:
@@ -71,12 +146,12 @@ class TrainingSettings:
 
     @property
     def run_name(self) -> str:
-        name = f"L{self.layer}-topk-{self.d_sae // 1024}k-k{self.k}"
+        name = f"{self.model}-L{self.layer}-topk-{self.d_sae // 1024}k-k{self.k}"
         return name if self.implementation == DENSE else f"{name}-{self.implementation}"
 
     @property
     def output_dir(self) -> Path:
-        return SCRATCH_DIR / "train" / self.implementation
+        return SCRATCH_DIR / "train" / self.model / self.implementation
 
 
 def build_runner_config(settings: TrainingSettings) -> LanguageModelSAERunnerConfig:
@@ -93,16 +168,15 @@ def build_runner_config(settings: TrainingSettings) -> LanguageModelSAERunnerCon
         log_to_wandb=settings.log_to_wandb,
         wandb_project=settings.wandb_project,
         run_name=settings.run_name,
-        # Training metrics are logged every 10 steps, and the evaluations run every 10 x 100 = 1,000 steps.
-        wandb_log_frequency=10,
-        eval_every_n_wandb_logs=100,
-        # The final SAE, about 84 MB, is uploaded as a wandb artifact.
+        wandb_log_frequency=WANDB_LOG_FREQUENCY,
+        eval_every_n_wandb_logs=EVALUATIONS_EVERY_N_LOGS,
+        # The final SAE is uploaded as a wandb artifact.
         log_weights_to_wandb=True,
     )
     config = LanguageModelSAERunnerConfig(
         sae=sae_config,
         # The model is a plain Hugging Face model, without TransformerLens.
-        model_name=settings.model,
+        model_name=settings.base_model.hugging_face_id,
         model_class_name="AutoModelForCausalLM",
         hook_name=settings.hook_name,
         # The base model runs in float32, the same dtype as the SAE and the activation buffer.
@@ -118,11 +192,10 @@ def build_runner_config(settings: TrainingSettings) -> LanguageModelSAERunnerCon
         n_batches_in_buffer=settings.n_batches_in_buffer,
         training_tokens=settings.training_tokens,
         train_batch_size_tokens=settings.train_batch_size_tokens,
-        lr=settings.lr,
+        lr=settings.learning_rate,
         lr_warm_up_steps=settings.lr_warm_up_steps,
         lr_decay_steps=settings.lr_decay_steps,
-        # A latent that does not fire for this many steps counts as dead.
-        dead_feature_window=1_000,
+        dead_feature_window=settings.dead_feature_window,
         # The number of batches used to estimate the activation normalization scale.
         n_batches_for_norm_estimate=100,
         logger=logger,
@@ -157,9 +230,20 @@ def set_output_dir(config: LanguageModelSAERunnerConfig, directory: Path, run_na
     os.environ["WANDB_DIR"] = str(directory)
 
 
-def load_training_stream(settings: TrainingSettings) -> IterableDataset:
-    fineweb = load_dataset(DATASET, name=DATASET_CONFIG, split="train", streaming=True)
-    return fineweb.skip(settings.held_out_documents)
+def load_training_stream() -> IterableDataset:
+    """Streams the training split of WikiText-103 without its empty lines."""
+    wikitext = load_dataset(DATASET, name=DATASET_CONFIG, split="train", streaming=True)
+    return wikitext.filter(lambda row: row["text"].strip() != "")
+
+
+def check_device(implementation: str) -> None:
+    """Raises if the implementation cannot run on the current GPU."""
+    reason = unavailable_reason(implementation)
+    if reason is None and implementation == COMPILED and torch.cuda.get_device_capability() < (7, 0):
+        reason = "torch.compile generates Triton kernels, which need compute capability 7.0 or newer"
+    if reason is not None:
+        device = torch.cuda.get_device_name() if torch.cuda.is_available() else "this machine"
+        raise RuntimeError(f"{implementation} cannot train on {device}: {reason}")
 
 
 def train(settings: TrainingSettings) -> None:
@@ -169,6 +253,7 @@ def train(settings: TrainingSettings) -> None:
     An implementation on a kernel backend is first compared with sae_lens's dense step, and training
     stops if the comparison fails.
     """
+    check_device(settings.implementation)
     config = build_runner_config(settings)
     sae = None
     if settings.implementation not in SAE_LENS_IMPLEMENTATIONS:
@@ -182,9 +267,7 @@ def train(settings: TrainingSettings) -> None:
             )
         sae = training_sae_class(settings.implementation)(sae_config)
 
-    runner = LanguageModelSAETrainingRunner(
-        config, override_dataset=load_training_stream(settings), override_sae=sae
-    )
+    runner = LanguageModelSAETrainingRunner(config, override_dataset=load_training_stream(), override_sae=sae)
     # The first sequence should start with exactly one <bos> token.
     tokens = runner.activations_store.get_batch_tokens()
     print(runner.model.tokenizer.decode(tokens[0, :12]))

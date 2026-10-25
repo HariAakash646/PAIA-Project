@@ -84,7 +84,24 @@ def main(arguments: list[str] | None = None) -> None:
     # The sparsify step does not run inside sae_lens's training runner, so it cannot train here.
     trainable = [name for name in IMPLEMENTATIONS if name != SPARSIFY]
     train.add_argument("--implementation", default="dense", choices=trainable)
-    train.add_argument("--training-tokens", type=int, default=2_000_000)
+    # The model names are listed here so that --help works without importing sae_lens.
+    train.add_argument(
+        "--model", default="gemma-270m", choices=["gemma-270m", "qwen-0.6b", "gemma-1b", "qwen-1.7b"]
+    )
+    train.add_argument(
+        "--layer", type=int, default=12, help="layer of the base model to train on (default: 12)"
+    )
+    train.add_argument(
+        "--training-steps", type=int, default=2_500, help="steps of 4096 tokens (default: 2500)"
+    )
+    train.add_argument("--lr", type=float, help="learning rate (default: 2e-4 / sqrt(d_sae / 16384))")
+    train.add_argument(
+        "--store-batch-size", type=int, default=8, help="sequences per base model forward pass"
+    )
+    train.add_argument(
+        "--buffer-batches", type=int, default=128, help="context windows in the activation buffer"
+    )
+    train.add_argument("--wandb-project", default="fused-sae-baselines")
     train.add_argument("--no-wandb", action="store_true", help="do not log to Weights & Biases")
     train.set_defaults(command=run_train)
 
@@ -219,7 +236,13 @@ def run_train(options: argparse.Namespace) -> None:
 
     settings = TrainingSettings(
         implementation=options.implementation,
-        training_tokens=options.training_tokens,
+        model=options.model,
+        layer=options.layer,
+        training_steps=options.training_steps,
+        lr=options.lr,
+        store_batch_size_prompts=options.store_batch_size,
+        n_batches_in_buffer=options.buffer_batches,
+        wandb_project=options.wandb_project,
         log_to_wandb=not options.no_wandb,
     )
     train(settings)

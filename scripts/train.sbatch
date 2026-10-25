@@ -1,6 +1,8 @@
 #!/bin/bash
 # End-to-end SAE training (E4). Extra arguments go to `fsae train`:
-#   sbatch scripts/train.sbatch --implementation triton --training-tokens 100000000
+#   sbatch scripts/train.sbatch --model qwen-0.6b --implementation triton
+# Options given to sbatch override the directives below, so another GPU type is selected with
+#   sbatch --constraint=1080ti scripts/train.sbatch --model gemma-270m --implementation dense
 # Gemma 3 is gated on Hugging Face, so run `uv run hf auth login` once on the login node first.
 # Also run `uv run wandb login`, unless the job passes --no-wandb.
 # Writes the SAE, checkpoints and wandb logs under scratch/train/<implementation>/.
