@@ -86,12 +86,12 @@ def main(arguments: list[str] | None = None) -> None:
 
     cache = commands.add_parser("cache", help="save the base model's activations for training")
     cache.add_argument("--model", default="gemma-270m", choices=MODELS)
-    cache.add_argument("--layer", type=int, default=12, help="layer of the base model to cache (default: 12)")
+    cache.add_argument("--layer", type=int, help="layer of the base model to cache (default: the middle one)")
     cache.add_argument(
         "--tokens", type=int, default=1_048_576, help="tokens to cache, a multiple of 8192 (default: 1048576)"
     )
     cache.add_argument(
-        "--out", type=Path, help="directory to write (default: scratch/activations/<model>-L<layer>)"
+        "--out", type=Path, help="directory to write (default: scratch/activations/<model>-L<layer>/)"
     )
     cache.set_defaults(command=run_cache)
 
@@ -101,7 +101,7 @@ def main(arguments: list[str] | None = None) -> None:
     train.add_argument("--implementation", default="dense", choices=trainable)
     train.add_argument("--model", default="gemma-270m", choices=MODELS)
     train.add_argument(
-        "--layer", type=int, default=12, help="layer of the base model to train on (default: 12)"
+        "--layer", type=int, help="layer of the base model to train on (default: the middle layer)"
     )
     train.add_argument(
         "--training-steps", type=int, default=2_500, help="steps of 4096 tokens (default: 2500)"
@@ -119,6 +119,7 @@ def main(arguments: list[str] | None = None) -> None:
     train.add_argument(
         "--cache", type=Path, help="train on activations saved by `fsae cache` for the same model and layer"
     )
+    train.add_argument("--model-path", type=Path, help="load the base model from this directory")
     train.add_argument("--wandb-project", default="fused-sae-baselines")
     train.add_argument("--no-wandb", action="store_true", help="do not log to Weights & Biases")
     train.set_defaults(command=run_train)
@@ -253,7 +254,7 @@ def run_cache(options: argparse.Namespace) -> None:
     from source.train import TrainingSettings, cache_activations, exit_without_teardown
 
     settings = TrainingSettings(model=options.model, layer=options.layer)
-    path = options.out or SCRATCH_DIR / "activations" / f"{options.model}-L{options.layer}"
+    path = options.out or SCRATCH_DIR / "activations" / f"{options.model}-L{settings.layer}"
     cache_activations(settings, options.tokens, path)
     exit_without_teardown()
 
@@ -271,6 +272,7 @@ def run_train(options: argparse.Namespace) -> None:
         n_batches_in_buffer=options.buffer_batches,
         checkpoints=options.checkpoints,
         cache=options.cache,
+        model_path=options.model_path,
         wandb_project=options.wandb_project,
         log_to_wandb=not options.no_wandb,
     )

@@ -9,8 +9,9 @@ step method instead, so the same measurements happen in every run.
 - The training metrics of every `log_interval`-th step are kept. They are the loss terms, the
   explained variance, the L0, the dead latents and the learning rate.
 - sae_lens's evaluations run every `evaluation_interval` steps and after the last step. They run
-  the base model on new text with and without the SAE, and report the change in cross-entropy loss,
-  the KL divergence, the explained variance, the MSE, the L0 and the norm ratio.
+  the base model on text from `store` with and without the SAE, and report the change in cross-entropy loss,
+  the explained variance, the MSE, the L0 and the norm ratio. An evaluation that runs out of GPU
+  memory is recorded as an error, and training continues.
 - The energy and the wall time of the training loop are read around the whole loop, and the energy
   and time of the evaluations are subtracted.
 """
@@ -132,7 +133,7 @@ class TrainingRecorder:
 
     @torch.no_grad()
     def evaluate(self, number: int, batches: int) -> None:
-        """Runs sae_lens's evaluations on `batches` context windows of new text."""
+        """Runs sae_lens's evaluations on the next `batches` context windows of the store's text."""
         window = EnergyWindow(self.meter)
         started = time.perf_counter()
         sae = self.trainer.sae
@@ -141,7 +142,10 @@ class TrainingRecorder:
             batch_size_prompts=1,
             n_eval_reconstruction_batches=batches,
             n_eval_sparsity_variance_batches=batches,
-            compute_kl=True,
+            # The KL divergence holds several more vocabulary-sized tensors per window. With it, the
+            # first Gemma 3 270M evaluation ran out of memory on the 11 GB RTX 2080 Ti. sae_lens's
+            # own evaluator leaves it out too.
+            compute_kl=False,
             compute_ce_loss=True,
             compute_l2_norms=True,
             compute_sparsity_metrics=True,
@@ -151,23 +155,28 @@ class TrainingRecorder:
         # The evaluations read text from the activation store, which a prefetching thread also reads.
         provider = self.trainer.data_provider
         pause = provider.paused() if isinstance(provider, PrefetchingIterator) else nullcontext()
-        with pause:
-            metrics, _ = run_evals(
-                sae=sae,
-                activation_store=self.store,
-                model=self.model,
-                activation_scaler=self.trainer.activation_scaler,
-                eval_config=config,
-                model_kwargs=self.model_kwargs,
-                exclude_special_tokens=False if excluded is None else excluded.tolist(),
-            )
+        try:
+            with pause:
+                metrics, _ = run_evals(
+                    sae=sae,
+                    activation_store=self.store,
+                    model=self.model,
+                    activation_scaler=self.trainer.activation_scaler,
+                    eval_config=config,
+                    model_kwargs=self.model_kwargs,
+                    exclude_special_tokens=False if excluded is None else excluded.tolist(),
+                )
+            result = plain(metrics)
+        except torch.OutOfMemoryError as error:
+            result = {"error": str(error)}
+            torch.cuda.empty_cache()
         sae.train()
         joules = window.stop()
         seconds = time.perf_counter() - started
         self.evaluation_joules += joules
         self.evaluation_seconds += seconds
-        self.evaluations.append({"step": number, "batches": batches, "seconds": seconds, **plain(metrics)})
-        print(f"evaluation at step {number}: {plain(metrics)}")
+        self.evaluations.append({"step": number, "batches": batches, "seconds": seconds, **result})
+        print(f"evaluation at step {number}: {result}")
 
     def summary(self) -> dict:
         """Returns the measurements of the finished run."""
