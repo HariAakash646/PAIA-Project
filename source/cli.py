@@ -8,6 +8,7 @@ step      runs the training-step benchmark (E3) against the dense baseline
 trace     traces the training step with Nsight Systems: launches, idle time, largest kernels
 stages    splits the kernel time of the training step into the products and the other stages
 counters  reads the DRAM traffic, L2 hit rate and occupancy of the kernels with Nsight Compute
+cache     saves the base model's activations for training
 train     trains an SAE end to end with sae_lens (E4)
 plot      draws the report figures from benchmark results
 """
@@ -18,9 +19,12 @@ from pathlib import Path
 
 from source.backends import BACKEND_NAMES
 from source.configs import SHAPE_SETS, resolve_shapes
-from source.paths import FIGURES_DIR, RESULTS_DIR
+from source.paths import FIGURES_DIR, RESULTS_DIR, SCRATCH_DIR
 from source.sae import IMPLEMENTATIONS, SPARSIFY
 
+# These are the keys of BASE_MODELS in source/train.py. They are listed here so that --help works
+# without importing sae_lens.
+MODELS = ["gemma-270m", "qwen-0.6b", "gemma-1b", "qwen-1.7b"]
 SHAPES_HELP = f"shape sets ({', '.join(SHAPE_SETS)}) or shape names (d640-n20k-k32, d640-n16k-k64, ...)"
 
 
@@ -80,16 +84,24 @@ def main(arguments: list[str] | None = None) -> None:
     add_output_arguments(counters)
     counters.set_defaults(command=run_counters)
 
+    cache = commands.add_parser("cache", help="save the base model's activations for training")
+    cache.add_argument("--model", default="gemma-270m", choices=MODELS)
+    cache.add_argument("--layer", type=int, help="layer of the base model to cache (default: the middle one)")
+    cache.add_argument(
+        "--tokens", type=int, default=1_048_576, help="tokens to cache, a multiple of 8192 (default: 1048576)"
+    )
+    cache.add_argument(
+        "--out", type=Path, help="directory to write (default: scratch/activations/<model>-L<layer>/)"
+    )
+    cache.set_defaults(command=run_cache)
+
     train = commands.add_parser("train", help="train an SAE end to end (E4)")
     # The sparsify step does not run inside sae_lens's training runner, so it cannot train here.
     trainable = [name for name in IMPLEMENTATIONS if name != SPARSIFY]
     train.add_argument("--implementation", default="dense", choices=trainable)
-    # The model names are listed here so that --help works without importing sae_lens.
+    train.add_argument("--model", default="gemma-270m", choices=MODELS)
     train.add_argument(
-        "--model", default="gemma-270m", choices=["gemma-270m", "qwen-0.6b", "gemma-1b", "qwen-1.7b"]
-    )
-    train.add_argument(
-        "--layer", type=int, default=12, help="layer of the base model to train on (default: 12)"
+        "--layer", type=int, help="layer of the base model to train on (default: the middle layer)"
     )
     train.add_argument(
         "--training-steps", type=int, default=2_500, help="steps of 4096 tokens (default: 2500)"
@@ -101,6 +113,13 @@ def main(arguments: list[str] | None = None) -> None:
     train.add_argument(
         "--buffer-batches", type=int, default=128, help="context windows in the activation buffer"
     )
+    train.add_argument(
+        "--checkpoints", type=int, default=0, help="checkpoints saved during training (default: 0)"
+    )
+    train.add_argument(
+        "--cache", type=Path, help="train on activations saved by `fsae cache` for the same model and layer"
+    )
+    train.add_argument("--model-path", type=Path, help="load the base model from this directory")
     train.add_argument("--wandb-project", default="fused-sae-baselines")
     train.add_argument("--no-wandb", action="store_true", help="do not log to Weights & Biases")
     train.set_defaults(command=run_train)
@@ -231,6 +250,15 @@ def run_counters(options: argparse.Namespace) -> None:
     )
 
 
+def run_cache(options: argparse.Namespace) -> None:
+    from source.train import TrainingSettings, cache_activations, exit_without_teardown
+
+    settings = TrainingSettings(model=options.model, layer=options.layer)
+    path = options.out or SCRATCH_DIR / "activations" / f"{options.model}-L{settings.layer}"
+    cache_activations(settings, options.tokens, path)
+    exit_without_teardown()
+
+
 def run_train(options: argparse.Namespace) -> None:
     from source.train import TrainingSettings, exit_without_teardown, train
 
@@ -242,6 +270,9 @@ def run_train(options: argparse.Namespace) -> None:
         lr=options.lr,
         store_batch_size_prompts=options.store_batch_size,
         n_batches_in_buffer=options.buffer_batches,
+        checkpoints=options.checkpoints,
+        cache=options.cache,
+        model_path=options.model_path,
         wandb_project=options.wandb_project,
         log_to_wandb=not options.no_wandb,
     )

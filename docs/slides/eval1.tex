@@ -1,0 +1,261 @@
+\documentclass[compress,11pt]{beamer}
+
+\usetheme{Arguelles}
+\setbeamertemplate{frametitle continuation}{}
+\usetikzlibrary{positioning,arrows.meta,fit}
+
+% Uncomment to print each slide's speaker notes on a page after it.
+% \setbeameroption{show notes}
+
+% Marks content that cannot be stated yet.
+\newcommand{\tbd}[1]{{\color{oc-gray-6}\itshape[TBD\if\relax\detokenize{#1}\relax\else: #1\fi]}}
+\newcommand{\etal}{et~al.\@}
+% Kernel names as they appear in the code.
+\newcommand{\kernel}[1]{\texttt{#1}}
+
+\tikzset{
+  tensor/.style={draw=oc-gray-6, fill=oc-gray-1, minimum height=2.4em, align=center, text width=3.6em},
+  hbm/.style={tensor, fill=oc-red-1, draw=oc-red-6},
+  kernel/.style={draw=oc-blue-7, fill=oc-blue-0, rounded corners=2pt, minimum height=2.4em, align=center, text width=4.6em},
+}
+
+\title{Fused Kernels for Sparse Autoencoders}
+\subtitle{}
+\event{Sparse and fused GPU kernels for top-$k$ sparse autoencoder training, which avoid the dense latent tensor.}
+\date{}
+\author[Kulkarni, Aakash K, Rangnekar]{%
+  \begin{tabular}{@{}l@{\hspace{1.6em}}l@{\hspace{1.6em}}l@{}}
+    Vedant Kulkarni & Hari Aakash K & Yajat Rangnekar \\
+    {\normalfont\small 2024101140} & {\normalfont\small 2024111001} & {\normalfont\small 2023114008}
+  \end{tabular}}
+
+\begin{document}
+
+\begin{frame}[plain]
+  \titlepage
+  \vfill
+  \centering
+  {\usebeamercolor[fg]{inverted text}\small\href{https://github.com/HariAakash646/PAIA-Project}{github.com/HariAakash646/PAIA-Project}}
+\end{frame}
+
+\Section{Problem}
+
+\begin{frame}{Problem Definition and Motivation}
+  \centering
+  \begin{tikzpicture}[>={Stealth[length=4pt]}, font=\footnotesize]
+    \node[tensor] (x) at (0, 0) {$x$\\ $B \times d$};
+    \node[hbm, right=1.25 of x] (z) {latents\\ $B \times n$};
+    \node[hbm, right=1.25 of z] (m) {top-$k$\\ latents};
+    \node[tensor, right=1.25 of m] (y) {$\hat{x}$\\ $B \times d$};
+    \draw[->] (x) -- node[above, font=\scriptsize] {encoder} (z);
+    \draw[->] (z) -- node[above, font=\scriptsize] {top-$k$} (m);
+    \draw[->] (m) -- node[above, font=\scriptsize] {decoder} (y);
+    \node[below=0.15 of z.south east, font=\scriptsize\itshape, text=oc-red-8] {stored densely in HBM};
+  \end{tikzpicture}
+
+  \vspace{0.5em}
+  \begin{itemize}
+    \item A sparse autoencoder (SAE) maps each activation of $d$ entries to $n$ latents, keeps the $k$ largest, and rebuilds the activation from them.
+    \item The dense step of \texttt{sae\_lens} stores all $B \times n$ latents in GPU memory (HBM), although only $k$ per token are non-zero.
+    \item We optimise the training step time, and also measure energy and peak memory, at unchanged reconstruction quality.
+    \item Scope: sparse kernels for the products that sparsity can shrink, and a fused encoder that also selects the top $k$.
+  \end{itemize}
+
+  \note{
+    At a chosen layer of a frozen language model, each token is an activation vector of $d$ entries, where $d$ is the model width. Many concepts are mixed into each activation, so no single entry stands for one concept. An SAE separates them: $n$ runs to tens of thousands and $k$ is near 32, and when training succeeds each latent stands for one concept. $B$ is the number of tokens in a batch.
+    One SAE is trained per layer and per setting. Gemma Scope (Lieberum \etal{}, BlackboxNLP 2024) trained more than 400 SAEs with more than 20\% of the training compute of GPT-3.
+    For the Gemma 3 270M shape, $k = 32$ and $n = 20{,}480$, so only $32 / 20{,}480 = 0.16\%$ of the entries are non-zero. At 4096 tokens the dense tensor occupies 320 MiB in 32-bit floats, and the step reads or writes it several times.
+    A step runs six matrix products of the same size. Only the encoder product must stay dense, so the dense step does six times the work that sparsity cannot remove.
+    The CUDA kernels use coalesced loads, shared memory, warp shuffles and atomic additions.
+  }
+\end{frame}
+
+\Section{Baseline}
+
+\begin{frame}{Baseline System and Setup}
+  \begin{itemize}
+    \item Baseline work: Gao \etal{}, ``Scaling and Evaluating Sparse Autoencoders'', ICLR, 2025.
+    \item We compare against five training steps.
+    \begin{itemize}
+      \item \textit{dense}: the top-$k$ SAE of \texttt{sae\_lens}
+      \item \textit{compiled}: the dense step under \texttt{torch.compile}
+      \item \textit{OpenAI}: the Triton kernels of Gao \etal{} inside our sparse step
+      \item \textit{sparsify}: the training step of EleutherAI's \texttt{sparsify}
+      \item \textit{gather}: the sparse arithmetic in plain PyTorch
+    \end{itemize}
+    \item Each of the four base models sets one SAE shape: Gemma 3 270M, Qwen3 0.6B, Gemma 3 1B and Qwen3 1.7B.
+    \item Each step trains on one batch of random activations in 32-bit floats, timed with CUDA events after warm-up steps.
+    \item GPU and software versions: \tbd{}
+  \end{itemize}
+
+  \note{
+    The compiled step runs \texttt{torch.compile} in the max-autotune mode with CUDA graphs. The OpenAI kernels replace our own kernels inside the same sparse step, so that comparison isolates the kernels. The gather step gathers the selected weight rows into a $B \times k \times d$ tensor, so it shows the gain from the sparse arithmetic without custom kernels.
+    The four shapes are $d = 640$, $n = 20{,}480$, $k = 32$; $d = 1024$, $n = 32{,}768$, $k = 32$; $d = 1152$, $n = 36{,}864$, $k = 32$; and $d = 2048$, $n = 32{,}768$, $k = 64$, each with a batch of 4096 tokens.
+    The activations are random, so the base model does not run during a measurement. Each step time is the median of 10 timed steps after 3 warm-up steps.
+    The dense, compiled, OpenAI, gather and Triton steps start from the same \texttt{sae\_lens} weights and seed, and every step uses Adam with the same learning rate and gradient clipping. The \texttt{sparsify} step starts from its own initialisation and minimises the fraction of variance unexplained plus its AuxK loss instead of the squared error.
+  }
+\end{frame}
+
+\begin{frame}{Baseline Results and Profiler Analysis}
+  \begin{itemize}
+    \item Step time and throughput of the five baselines on the four models: \tbd{}
+    \item Split of the dense step's GPU time into the encoder product, the top-$k$ selection, the five shrinkable products and the elementwise kernels: \tbd{}
+    \item Nsight Systems traces, with launches per step and idle time: \tbd{}
+    \item Nsight Compute counters for the sparse kernels, with DRAM traffic, L2 hit rate and occupancy: \tbd{}
+  \end{itemize}
+
+  \note{
+    The step times come from the step benchmark on the four model shapes, with no dead latents and with 30\% dead latents.
+    The split comes from the PyTorch profiler, which assigns every kernel of the step to a stage. The traces come from Nsight Systems.
+    Nsight Compute needs a permission that the ADA cluster does not grant, so the counters come from the RTX 4090.
+  }
+\end{frame}
+
+\Section{Approach}
+
+\begin{frame}{Proposed Approach}
+  \begin{itemize}
+    \item Our sparse step runs the five shrinkable products on three kernels, each written in Triton and in CUDA.
+    \begin{itemize}
+      \item \kernel{sparse\_dot} takes the dot product of a token's row with each of its selected weight rows.
+      \item \kernel{sparse\_decode} sums the selected weight rows of a token, each scaled by its value.
+      \item \kernel{scatter\_add} adds a token's row, scaled by each value, into every weight row it selected.
+    \end{itemize}
+    \item The planned fused encoder computes the encoder product and the top-$k$ selection in one kernel, so the dense latent values never reach memory.
+    \item The encoder product must stay dense, because the top $k$ is known only after all $n$ latent values exist. This caps the speedup near $6\times$.
+  \end{itemize}
+
+  \note{
+    Two autograd functions wrap the kernels. In the forward pass, \kernel{sparse\_dot} recomputes the $k$ selected values so that gradient can flow through them, and \kernel{sparse\_decode} rebuilds the activation.
+    In the backward pass, the decoder uses \kernel{sparse\_dot} for the gradient of each selected value and \kernel{scatter\_add} for the decoder weight gradient. The encoder uses \kernel{sparse\_decode} for the input gradient and \kernel{scatter\_add} for the encoder weight gradient. The encoder bias gradient uses PyTorch's \texttt{index\_add\_}.
+    A step runs six matrix products of the same size, and all but the encoder product shrink to the $k$ selected latents, so the ideal speedup is $6 / (1 + 5k/n)$.
+  }
+\end{frame}
+
+\begin{frame}{Progress Report}
+  \centering
+  \tikzset{
+    done/.style={kernel, text width=4.8em, minimum height=2.2em},
+    todo/.style={draw=oc-gray-6, dashed, fill=white, rounded corners=2pt, align=center, text width=4.4em, minimum height=2.2em},
+    pt/.style={draw=oc-gray-6, fill=oc-gray-0, align=center, text width=3em, minimum height=2.2em},
+    t/.style={tensor, text width=2.6em, minimum height=2.2em},
+    lbl/.style={font=\scriptsize\itshape, anchor=west},
+  }
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[>={Stealth[length=4pt]}, font=\scriptsize]
+    \node[lbl] at (-0.4, 1.45) {forward pass};
+    \node[t, text width=1em] (x) at (0, 0) {$x$};
+    \node[pt, text width=, minimum width=4.4em] (f1) at (1.85, 0) {cuBLAS GEMM};
+    \node[pt, text width=, minimum width=4.4em] (f3) at (4.0, 0) {\texttt{torch.topk}};
+    \draw[->] (f1) -- (f3);
+    \node[draw=oc-gray-6, dashed, rounded corners=3pt, inner sep=5pt, fit=(f1)(f3)] (fe) {};
+    \node[font=\scriptsize\itshape, anchor=south east] at (fe.north east) {fused encoder (planned)};
+    \node[done, text width=, minimum width=4.8em] (sd) at (6.75, 0) {\kernel{sparse\_dot}};
+    \node[t] (v) at (8.6, 0) {$v$, $B \times k$};
+    \node[done, text width=5.4em] (dec) at (10.8, 0) {\kernel{sparse\_decode}};
+    \node[t, text width=1em] (y) at (12.4, 0) {$\hat{x}$};
+    \draw[->] (x) -- (f1);
+    \draw[->] (fe.east |- f3) -- node[above, font=\tiny] {indices} (sd);
+    \draw[->] (x.north) -- ++(0, 0.85) -| (sd.north);
+    \draw[->] (sd) -- (v);
+    \draw[->] (v) -- (dec);
+    \draw[->] (dec) -- (y);
+    % legend
+    \node[done, text width=2.4em, minimum height=1.4em] (ld) at (7.6, -1.0) {done};
+    \node[pt, text width=3.2em, minimum height=1.4em, right=0.15 of ld] (lp) {PyTorch};
+    \node[todo, text width=2.8em, minimum height=1.4em, right=0.15 of lp] {planned};
+  \end{tikzpicture}}
+
+  \vspace{1.2em}
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[>={Stealth[length=4pt]}, font=\scriptsize]
+    \node[lbl] at (-0.4, 1.1) {backward pass};
+    \tikzset{dk/.style={done, text width=, minimum width=6.4em, minimum height=2.2em}, tt/.style={t, text width=, minimum width=3.4em, minimum height=2.2em}}
+    \node[tt] (g) at (0.3, 0) {$\partial \hat{x}$};
+    \node[dk] (s1) at (2.75, 0) {\kernel{sparse\_dot}};
+    \node[tt] (gv) at (5.2, 0) {$\partial v$, $B \times k$};
+    \node[pt, text width=, minimum width=3.6em, minimum height=2.2em] (r) at (7.15, 0) {ReLU mask};
+    \node[dk] (s2) at (9.55, 0) {\kernel{sparse\_decode}};
+    \node[tt] (gx) at (11.95, 0) {$\partial x$};
+    \foreach \a/\b in {g/s1, s1/gv, gv/r, r/s2, s2/gx} \draw[->] (\a) -- (\b);
+    \node[dk] (a1) at (2.75, -1.45) {\kernel{scatter\_add}};
+    \node[tt] (wd) at (5.2, -1.45) {$\partial W_\mathrm{dec}$};
+    \node[dk] (a2) at (9.55, -1.45) {\kernel{scatter\_add}};
+    \node[tt] (we) at (11.95, -1.45) {$\partial W_\mathrm{enc}$};
+    \draw[->] (g.south) |- (a1.west);
+    \draw[->] (a1) -- (wd);
+    \draw[->] (r.south) |- (a2.west);
+    \draw[->] (a2) -- (we);
+  \end{tikzpicture}}
+
+  \note{
+    This slide is a progress report. Evaluation 1 needs completed baselines and a proposed approach, and our own step is work in progress. Blue boxes are done in Triton and CUDA, gray boxes are PyTorch calls, and the dashed box is planned. Gradient check results for each backend and model: \tbd{}
+    In the forward pass, the encoder product is a cuBLAS GEMM called from PyTorch, and \texttt{torch.topk} picks the $k$ indices from the dense result. The planned fused encoder does both in one kernel, so the dense latent values never reach memory and only $k$ indices per token come out. How the thread blocks, which each hold a slice of a row, agree on the top $k$ is still to be designed.
+    Until the fused encoder exists, the step computes all $n$ latent values densely without gradients, picks the indices with \texttt{torch.topk}, and recomputes the $k$ selected values from $x$ with \kernel{sparse\_dot} so that gradient can flow through them. It also writes a dense copy of the selected latents, which \texttt{sae\_lens} reads to count active and dead latents, and removing that copy is still to be planned.
+    In the backward pass, \kernel{sparse\_dot} takes the gradient of the reconstruction and computes the gradient of each selected value from the decoder rows. The ReLU mask zeroes the entries whose value was not positive, which gives $h$. \kernel{sparse\_decode} then computes the input gradient from the encoder rows. \kernel{scatter\_add} computes the decoder weight gradient from the reconstruction gradient and the values, and the encoder weight gradient from $h$ and $x$. The encoder bias gradient uses PyTorch's \texttt{index\_add\_}. \kernel{scatter\_add} uses atomic additions, and two more accumulation strategies are planned.
+  }
+\end{frame}
+
+
+\Section{Plan}
+
+\begin{frame}{Experimental Plan}
+  \begin{itemize}
+    \item We compare our sparse step with the five baselines on all four models, with the same batch size, optimiser and learning rate.
+    \item Ablations compare accumulation strategies for \kernel{scatter\_add}, Triton against CUDA, and the fused encoder against a separate GEMM and \texttt{torch.topk}.
+    \item Each kernel must match a 64-bit reference within the 32-bit rounding bound, and each gradient of a sparse step must match the dense \texttt{sae\_lens} step.
+    \item We train SAEs on all four models and compare their quality with dense training.
+  \end{itemize}
+
+  \note{
+    Every run is repeated with 30\% of the latents marked dead, so the AuxK loss, which revives dead latents, runs as well.
+    \kernel{scatter\_add} uses atomic additions. The other accumulation strategies, and the sort used by the OpenAI kernels as a reference, are part of the ablation. The order in which the kernels are added: \tbd{}
+    The rounding bound is $(k + 1) \cdot u \cdot \sum |v_j w_j|$ with $u = 2^{-24}$. The gradient check runs one dense and one sparse step from the same weights with TF32 turned off, and requires a relative error below $10^{-4}$. Training uses an implementation only after it passes.
+    Quality is the reconstruction error, the fraction of variance explained, the number of dead latents and the change in the language model's loss. Training reads the training split of WikiText-103.
+  }
+\end{frame}
+
+\begin{frame}{Timeline and GPU Plan}
+  \centering
+  \begin{tikzpicture}[font=\footnotesize, x=1.9cm]
+    \draw[oc-gray-5] (5, 0) -- (9.6, 0);
+    \foreach \w in {5, ..., 9} {
+      \draw[oc-gray-5] (\w, -0.08) -- (\w, 0.08);
+      \node[below=2pt, font=\scriptsize] at (\w, 0) {week \w};
+    }
+    \fill[oc-gray-8] (5, 0) circle (2pt) node[above=3pt, font=\scriptsize] {Eval 1};
+    \fill[oc-gray-8] (7, 0) circle (2pt) node[above=3pt, font=\scriptsize] {Eval 2};
+    \fill[oc-gray-8] (9.5, 0) circle (2pt) node[above=3pt, font=\scriptsize] {Final};
+    \node[kernel, minimum height=1.8em, text width=3.4cm] at (6.5, 1.0) {kernels and tests};
+    \node[kernel, minimum height=1.8em, text width=3.4cm] at (8.5, 1.0) {training and evaluation};
+  \end{tikzpicture}
+
+  \vspace{1em}
+  \raggedright
+  \begin{itemize}
+    \item Until Evaluation 2, we work on the kernels and their tests.
+    \item After Evaluation 2, we train SAEs and run the comparisons.
+    \item The weekly GPU slots go to measurements.
+    \item Our code lives in \texttt{source/}, and external code lives unchanged in \texttt{baseline/vendor/}.
+  \end{itemize}
+
+  \note{
+    Weeks 6 and 7 cover the kernels and their tests, and weeks 8 and 9 cover training and evaluation. Week 9 ends with the report and the presentation.
+  }
+\end{frame}
+
+\begin{frame}{Summary}
+  \begin{itemize}
+    \item We make top-$k$ SAE training faster by working on the $k$ selected latents instead of the mostly zero latent tensor.
+    \item We compare against the dense, compiled, OpenAI, \texttt{sparsify} and gather steps on four models.
+    \item Profiler stage times, traces and ablations show where each gain comes from.
+    \item Results: \tbd{}
+    \item The open question is how close the kernels get to the $6\times$ limit.
+  \end{itemize}
+
+  \note{
+    The proposal fixes the targets in advance: a step at least $3\times$ faster than the compiled baseline on Qwen3 0.6B and $2.5\times$ on Qwen3 1.7B, and an SAE that matches a densely trained one to within 0.01 variance explained at an equal token budget.
+  }
+\end{frame}
+
+\end{document}
