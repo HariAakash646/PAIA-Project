@@ -31,7 +31,7 @@ def extension():
     directory.mkdir(parents=True, exist_ok=True)
     return load(
         name="fused_sae_cuda",
-        sources=[str(SOURCE_DIR / "sparse_decode.cu")],
+        sources=[str(SOURCE_DIR / name) for name in ("bindings.cpp", "sparse_decode.cu", "scatter_add.cu")],
         # The -lineinfo flag lets ncu and compute-sanitizer show source lines.
         extra_cuda_cflags=["-O3", "-lineinfo"],
         build_directory=str(directory),
@@ -43,4 +43,8 @@ def sparse_decode(indices: torch.Tensor, values: torch.Tensor, weights: torch.Te
     return extension().sparse_decode(indices, values, weights)
 
 
-BACKEND = KernelBackend("cuda", sparse_decode=sparse_decode)
+def scatter_add(indices: torch.Tensor, values: torch.Tensor, inputs: torch.Tensor, rows: int) -> torch.Tensor:
+    return extension().scatter_add(indices, values, inputs, rows)
+
+
+BACKEND = KernelBackend("cuda", sparse_decode=sparse_decode, scatter_add=scatter_add)
