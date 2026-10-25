@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from source.backends import load_backend
-from source.backends.cuda.extension import extension
+from source.backends.cuda import extension
 from source.configs import SAEShape
 from source.evaluation.sparse_dot_correctness import (
     check_sparse_dot,
