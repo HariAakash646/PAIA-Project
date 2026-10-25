@@ -2,8 +2,15 @@
 End-to-end SAE training with sae_lens, which is experiment E4 of the proposal.
 
 The base model runs next to the SAE. It reads text from the training split of WikiText-103 as a
-stream and writes activations into a shuffling buffer. Nothing goes to disk except the finished SAE,
-its checkpoints and the wandb logs, which are all under scratch/train/<model>/<implementation>/.
+stream and writes activations into a shuffling buffer. The finished SAE, its checkpoints and the
+wandb logs go under scratch/train/<model>/<implementation>/. The step times, the energy and the
+evaluations of each run go to results/train/, with or without wandb.
+
+`cache_activations` instead saves the activations of a fixed number of tokens to disk once, and a
+run with `TrainingSettings.cache` trains on them without running the base model for its training
+batches. Every implementation then trains on the same activations, and a run that takes more tokens
+than the cache holds reads the cache again from the start. The base model is still loaded, because
+the wandb evaluations run it on new text.
 
 Each base model trains the SAE shape that the benchmarks use for it, from source/configs.py. The
 SAE runs on whichever CUDA device PyTorch sees first, so CUDA_VISIBLE_DEVICES selects the GPU.
@@ -12,12 +19,14 @@ SAE runs on whichever CUDA device PyTorch sees first, so CUDA_VISIBLE_DEVICES se
 import math
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
 from datasets import IterableDataset, load_dataset
 from sae_lens import (
+    CacheActivationsRunner,
+    CacheActivationsRunnerConfig,
     LanguageModelSAERunnerConfig,
     LanguageModelSAETrainingRunner,
     LoggingConfig,
@@ -27,8 +36,11 @@ from sae_lens import (
 
 from source.backends import unavailable_reason
 from source.configs import PROPOSAL_CONFIGS, SAEShape
+from source.evaluation.environment import collect_environment
+from source.evaluation.recorder import TrainingRecorder
+from source.evaluation.records import save_run
 from source.evaluation.step import COMPILE_MODE
-from source.paths import SCRATCH_DIR
+from source.paths import RESULTS_DIR, SCRATCH_DIR
 from source.sae import COMPILED, DENSE, SAE_LENS_IMPLEMENTATIONS, TORCH_SPARSE, training_sae_class
 from source.sae.validation import compare_with_sae_lens
 
@@ -87,6 +99,12 @@ class TrainingSettings:
     # sae_lens counts a latent as dead after this many steps without firing. The AuxK loss trains
     # only dead latents, so it stays zero in a run that is not longer than this window.
     dead_feature_window: int = 1_000
+    # Each checkpoint holds the SAE weights and the Adam state, which is twice the size of the weights.
+    # Four checkpoints of the Qwen3 1.7B SAE take 6.4 GB. The finished SAE is saved either way, but a
+    # run without checkpoints cannot be resumed after it stops.
+    checkpoints: int = 0
+    # A directory written by cache_activations. None runs the base model for every training batch.
+    cache: Path | None = None
     # Logging to wandb needs `wandb login` first. sae_lens runs its evaluations only when it logs to
     # wandb, so a run without wandb reports no reconstruction quality.
     log_to_wandb: bool = True
@@ -108,6 +126,8 @@ class TrainingSettings:
                 f"a warm-up of {self.lr_warm_up_steps} steps and a decay of {self.lr_decay_steps} "
                 f"steps do not fit in {self.training_steps} steps"
             )
+        if self.checkpoints < 0:
+            raise ValueError(f"the number of checkpoints is {self.checkpoints}, which is negative")
         if self.training_steps < EVALUATION_INTERVAL:
             raise ValueError(
                 f"the evaluations run every {EVALUATION_INTERVAL} steps, so a run of "
@@ -183,6 +203,8 @@ def build_runner_config(settings: TrainingSettings) -> LanguageModelSAERunnerCon
         model_from_pretrained_kwargs={"dtype": "float32"},
         # The dataset path is only saved as a label. The data comes from load_training_stream.
         dataset_path=DATASET,
+        use_cached_activations=settings.cache is not None,
+        cached_activations_path=None if settings.cache is None else str(settings.cache),
         context_size=settings.context_size,
         # sae_lens puts a <bos> token at the start of every context window.
         prepend_bos=True,
@@ -203,7 +225,7 @@ def build_runner_config(settings: TrainingSettings) -> LanguageModelSAERunnerCon
         # logits small.
         eval_batch_size_prompts=1,
         n_eval_batches=4,
-        n_checkpoints=4,
+        n_checkpoints=settings.checkpoints,
         # Both paths are replaced by set_output_dir below.
         checkpoint_path="checkpoints",
         output_path=settings.run_name,
@@ -236,6 +258,60 @@ def load_training_stream() -> IterableDataset:
     return wikitext.filter(lambda row: row["text"].strip() != "")
 
 
+def shard_tokens(tokens: int, bytes_per_token: int, batch_tokens: int) -> int:
+    """
+    Returns the number of tokens in each shard of an activation cache.
+
+    sae_lens writes the cache in shards of at most 2 GB and rounds the token count up to a whole number
+    of shards. A shard size that divides `tokens` makes the cache hold exactly `tokens` tokens.
+    """
+    for shards in range(1, tokens // batch_tokens + 1):
+        size = tokens // shards
+        if tokens % shards == 0 and size % batch_tokens == 0 and size * bytes_per_token <= 2e9:
+            return size
+    raise ValueError(f"{tokens} tokens cannot be split into shards of whole batches of at most 2 GB")
+
+
+def cache_activations(settings: TrainingSettings, tokens: int, path: Path) -> None:
+    """
+    Runs the base model over `tokens` tokens of WikiText-103 and saves its activations under `path`.
+
+    The cache holds the float32 activations of every token, including special tokens, together with
+    the token ids. Arrow, which stores the cache, has no bfloat16 type. A training run removes the
+    special tokens when it reads the cache, as it does for activations from the base model. sae_lens
+    shuffles the context windows after it writes them.
+    """
+    batch_tokens = settings.store_batch_size_prompts * settings.context_size
+    if tokens % batch_tokens != 0:
+        raise ValueError(f"{tokens} tokens are not a whole number of base model batches of {batch_tokens}")
+    bytes_per_token = settings.d_in * 4
+    shard = shard_tokens(tokens, bytes_per_token, batch_tokens)
+    config = CacheActivationsRunnerConfig(
+        dataset_path=DATASET,
+        model_name=settings.base_model.hugging_face_id,
+        model_class_name="AutoModelForCausalLM",
+        model_batch_size=settings.store_batch_size_prompts,
+        hook_name=settings.hook_name,
+        d_in=settings.d_in,
+        training_tokens=tokens,
+        context_size=settings.context_size,
+        new_cached_activations_path=str(path),
+        seed=settings.seed,
+        dtype="float32",
+        device="cuda",
+        # sae_lens turns this size back into tokens and rounds down, so half a token of margin keeps
+        # each shard at exactly `shard` tokens.
+        buffer_size_gb=(shard + 0.5) * bytes_per_token / 1e9,
+        model_from_pretrained_kwargs={"dtype": "float32"},
+        prepend_bos=True,
+    )
+    runner = CacheActivationsRunner(config, override_dataset=load_training_stream())
+    # The token ids add 4 bytes per token to the activations.
+    size = tokens * (bytes_per_token + 4) / 1e9
+    print(f"caching {tokens} tokens in shards of {shard} tokens, {size:.2f} GB, under {path}")
+    runner.run()
+
+
 def check_device(implementation: str) -> None:
     """Raises if the implementation cannot run on the current GPU."""
     reason = unavailable_reason(implementation)
@@ -246,9 +322,49 @@ def check_device(implementation: str) -> None:
         raise RuntimeError(f"{implementation} cannot train on {device}: {reason}")
 
 
+class RecordingRunner(LanguageModelSAETrainingRunner):
+    """sae_lens's training runner with a TrainingRecorder attached to its trainer."""
+
+    recorder: TrainingRecorder | None = None
+
+    def run_trainer_with_interruption_handling(self, trainer):
+        # The runner calls this with the trainer it has built, just before training starts.
+        self.recorder = TrainingRecorder(
+            trainer,
+            self.model,
+            self.activations_store,
+            self.cfg.model_kwargs,
+            log_interval=WANDB_LOG_FREQUENCY,
+            evaluation_interval=EVALUATION_INTERVAL,
+        )
+        return super().run_trainer_with_interruption_handling(trainer)
+
+
+def save_result(settings: TrainingSettings, runner: RecordingRunner, comparison) -> Path:
+    """Saves the measurements of a finished run to results/train/."""
+    metadata = runner.sae.cfg.metadata
+    record = {
+        "model": settings.model,
+        "implementation": settings.implementation,
+        "d_in": settings.d_in,
+        "d_sae": settings.d_sae,
+        "k": settings.k,
+        # sae_lens computes these two over the last window of 1,000 steps.
+        "final_l0": metadata.l0,
+        "dead_latents": metadata.num_dead_features,
+        "comparison": None
+        if comparison is None
+        else {"passed": comparison.passed, "worst": comparison.worst, "errors": comparison.errors},
+        **runner.recorder.summary(),
+    }
+    parameters = asdict(settings)
+    parameters["cache"] = None if settings.cache is None else str(settings.cache)
+    return save_run(RESULTS_DIR, "train", collect_environment(), None, parameters, [record])
+
+
 def train(settings: TrainingSettings) -> None:
     """
-    Trains one SAE.
+    Trains one SAE and saves its measurements.
 
     An implementation on a kernel backend is first compared with sae_lens's dense step, and training
     stops if the comparison fails.
@@ -256,6 +372,7 @@ def train(settings: TrainingSettings) -> None:
     check_device(settings.implementation)
     config = build_runner_config(settings)
     sae = None
+    comparison = None
     if settings.implementation not in SAE_LENS_IMPLEMENTATIONS:
         # This is the same SAE config that the runner would build.
         sae_config = TrainingSAEConfig.from_dict(config.get_training_sae_cfg_dict())
@@ -267,12 +384,13 @@ def train(settings: TrainingSettings) -> None:
             )
         sae = training_sae_class(settings.implementation)(sae_config)
 
-    runner = LanguageModelSAETrainingRunner(config, override_dataset=load_training_stream(), override_sae=sae)
+    runner = RecordingRunner(config, override_dataset=load_training_stream(), override_sae=sae)
     # The first sequence should start with exactly one <bos> token.
     tokens = runner.activations_store.get_batch_tokens()
     print(runner.model.tokenizer.decode(tokens[0, :12]))
     print(f"GPU memory: {torch.cuda.memory_allocated() / 1e9:.2f} GB")
     runner.run()
+    print(f"wrote {save_result(settings, runner, comparison)}")
 
 
 def exit_without_teardown(status: int = 0) -> None:
