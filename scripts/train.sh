@@ -32,6 +32,8 @@
 # step is in logs/train/. Each training run saves its step times, energy and evaluations to
 # results/train/, and the kernel counters go to results/counters/.
 set -euo pipefail
+# A failing command ends the script, so this names the line where it stopped.
+trap 'echo "train.sh stopped at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
@@ -120,11 +122,16 @@ for model in $MODELS; do
     # The apparent size is the size of the files, which NFS reports before it allocates the blocks.
     du -sh --apparent-size "$cache"
 
-    # `fsae cache` has downloaded the model, so its files are in the Hugging Face cache. The copy
-    # follows the cache's symbolic links, so it holds the files themselves.
+    # If `fsae cache` ran, it downloaded the model into the Hugging Face cache. If the cache was reused,
+    # the model may be missing there, and find fails, so `|| true` keeps the script running. The runs
+    # then download the model by its Hugging Face id. The copy follows the cache's symbolic links, so
+    # it holds the files themselves.
     model_options=()
     snapshot=$(find "$hub_cache/models--${HUGGING_FACE_IDS[$model]//\//--}/snapshots" -mindepth 1 \
-        -maxdepth 1 -type d 2>/dev/null | head -n 1)
+        -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)
+    if [[ -z "$snapshot" ]]; then
+        echo "$model is not in $hub_cache, so the first run downloads it"
+    fi
     if [[ -n "${STORAGE:-}" && -n "$snapshot" ]]; then
         # A copy left by a run that stopped early duplicates the Hugging Face cache too.
         if [[ -e "$models/$model" ]]; then
