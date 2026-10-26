@@ -47,6 +47,7 @@ from source.evaluation.environment import collect_environment
 from source.evaluation.recorder import TrainingRecorder
 from source.evaluation.records import save_run
 from source.evaluation.step import COMPILE_MODE
+from source.evaluation.trained import save_benchmark_inputs
 from source.paths import RESULTS_DIR, SCRATCH_DIR
 from source.sae import COMPILED, DENSE, SAE_LENS_IMPLEMENTATIONS, TORCH_SPARSE, training_sae_class
 from source.sae.validation import compare_with_sae_lens
@@ -443,6 +444,10 @@ def train(settings: TrainingSettings) -> None:
     print(runner.model.tokenizer.decode(tokens[0, :12]))
     print(f"GPU memory: {torch.cuda.memory_allocated() / 1e9:.2f} GB")
     runner.run()
+    recorder = runner.recorder
+    # The benchmarks with trained data read these next to the SAE that sae_lens saved.
+    path = save_benchmark_inputs(Path(config.output_path), recorder.trainer.dead_neurons, recorder.last_batch)
+    print(f"wrote {path}")
     print(f"wrote {save_result(settings, runner, comparison)}")
 
 

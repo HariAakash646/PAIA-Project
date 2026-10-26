@@ -7,7 +7,9 @@ random activations, so the base language model does not run.
 
 The implementations are the dense sae_lens step (B0), the same step under torch.compile (B1), the
 sae_lens step with sparse activations (B7), the step of the sparsify library (B3), and the sparse
-step on each kernel backend, which includes the OpenAI kernels (B2) and the gather backend (B4). The
+step on each kernel backend, which includes the OpenAI kernels (B2) and the gather backend (B4). With
+`data` set to "trained", the step starts from a trained SAE and runs on its last training batch and
+its dead latents instead, as source/evaluation/trained.py describes. The
 speedup column is the dense time divided by the implementation's time. It can be compared with the
 ideal speedup 6 / (1 + 5 k / n) from Equation (4) of the proposal.
 """
@@ -23,6 +25,7 @@ from sae_lens.saes.sae import TrainStepInput
 
 from source.backends import unavailable_reason
 from source.configs import SAEShape
+from source.evaluation import trained
 from source.evaluation.energy import EnergyMeter, EnergyProtocol
 from source.evaluation.environment import collect_environment
 from source.evaluation.records import save_run
@@ -65,34 +68,37 @@ def run_step_benchmark(
     protocol: TimingProtocol,
     energy: EnergyProtocol | None,
     results: Path | None,
+    data: str = trained.RANDOM,
 ) -> list[dict]:
     """
     Benchmarks the training step and returns one record per shape, dead fraction and implementation.
 
-    A nonzero dead fraction marks that share of the latents as dead, which enables the AuxK loss. If
+    A nonzero dead fraction marks that share of the latents as dead, which enables the AuxK loss. With
+    trained data, each shape has the one dead fraction of its trained SAE. If
     `energy` is None, the benchmark skips the energy measurement. If `results` is a directory, the run
     is saved there.
     """
     environment = collect_environment()
     meter = None if energy is None else EnergyMeter()
-    print(f"SAE training step on {environment.gpu}")
+    print(f"SAE training step on {environment.gpu}, {data} data")
     if meter is not None:
         print(f"energy from the NVML {meter.source}, idle power {meter.idle_watts:.1f} W")
     print(TABLE.header())
 
     records = []
     for shape in shapes:
-        for dead_fraction in dead_fractions:
+        for dead_fraction in trained.dead_fractions(shape, dead_fractions, data):
             dense = None
             for implementation in implementations:
                 record = {
                     "shape": asdict(shape),
+                    "data": data,
                     "dead_fraction": dead_fraction,
                     "implementation": implementation,
                     "ideal_speedup": shape.ideal_speedup,
                 }
                 record |= measure_implementation(
-                    implementation, shape, dead_fraction, protocol, meter, energy
+                    implementation, shape, dead_fraction, protocol, meter, energy, data
                 )
                 median = iqr = variation = memory = joules = speedup = None
                 if record["status"] == "ok":
@@ -130,6 +136,7 @@ def run_step_benchmark(
         parameters = {
             "implementations": list(implementations),
             "dead_fractions": list(dead_fractions),
+            "data": data,
             "learning_rate": LEARNING_RATE,
         }
         if energy is not None:
@@ -139,7 +146,7 @@ def run_step_benchmark(
     return records
 
 
-def measure_implementation(implementation, shape, dead_fraction, protocol, meter, energy) -> dict:
+def measure_implementation(implementation, shape, dead_fraction, protocol, meter, energy, data) -> dict:
     """
     Measures the time, peak memory and energy of one implementation's training step.
 
@@ -152,7 +159,7 @@ def measure_implementation(implementation, shape, dead_fraction, protocol, meter
     if implementation not in SAE_LENS_IMPLEMENTATIONS and unavailable_reason(implementation) is not None:
         return {"status": "unavailable"}
     try:
-        return measure_step(implementation, shape, dead_fraction, protocol, meter, energy)
+        return measure_step(implementation, shape, dead_fraction, protocol, meter, energy, data)
     except torch.OutOfMemoryError:
         return {"status": "oom"}
     except NotImplementedError as error:
@@ -172,8 +179,8 @@ def measure_implementation(implementation, shape, dead_fraction, protocol, meter
         torch.cuda.empty_cache()
 
 
-def measure_step(implementation, shape, dead_fraction, protocol, meter, energy) -> dict:
-    step = build_step(implementation, shape, dead_fraction)
+def measure_step(implementation, shape, dead_fraction, protocol, meter, energy, data) -> dict:
+    step = build_step(implementation, shape, dead_fraction, data)
     measurement = measure(step, protocol)
     result = {
         "status": "ok",
@@ -186,12 +193,21 @@ def measure_step(implementation, shape, dead_fraction, protocol, meter, energy) 
     return result
 
 
-def build_step(implementation: str, shape: SAEShape, dead_fraction: float) -> Callable[[], None]:
-    """Creates an SAE, an optimizer and a batch of random inputs, and returns one training step on them."""
+def build_step(
+    implementation: str, shape: SAEShape, dead_fraction: float, data: str = trained.RANDOM
+) -> Callable[[], None]:
+    """
+    Creates an SAE, an optimizer and a batch of inputs, and returns one training step on them.
+
+    With random data, the SAE has sae_lens's initial weights, the inputs are random and a share of
+    `dead_fraction` of the latents is dead. With trained data, the SAE has the trained weights, and the
+    inputs and the dead latents are those of the last training step, so `dead_fraction` is not used.
+    """
+    inputs = trained.load(shape) if data == trained.TRAINED else None
     if implementation == SPARSIFY:
         from baseline.sparsify import build_step as build_sparsify_step
 
-        return build_sparsify_step(shape, dead_fraction, LEARNING_RATE, MAX_GRADIENT_NORM)
+        return build_sparsify_step(shape, dead_fraction, LEARNING_RATE, MAX_GRADIENT_NORM, inputs)
 
     config = TopKTrainingSAEConfig(
         d_in=shape.d_in,
@@ -203,11 +219,18 @@ def build_step(implementation: str, shape: SAEShape, dead_fraction: float) -> Ca
     )
     torch.manual_seed(0)
     sae = training_sae_class(implementation)(config)
+    if inputs is None:
+        activations = torch.randn(shape.batch, shape.d_in, device="cuda")
+        dead = torch.rand(shape.d_sae, device="cuda") < dead_fraction
+    else:
+        inputs.load_into(sae)
+        activations = inputs.activations.cuda()
+        dead = inputs.dead.cuda()
     optimizer = torch.optim.Adam(sae.parameters(), lr=LEARNING_RATE)
     step_input = TrainStepInput(
-        sae_in=torch.randn(shape.batch, shape.d_in, device="cuda"),
+        sae_in=activations,
         coefficients={},
-        dead_neuron_mask=torch.rand(shape.d_sae, device="cuda") < dead_fraction,
+        dead_neuron_mask=dead,
         n_training_steps=0,
         is_logging_step=False,
     )

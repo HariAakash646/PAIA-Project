@@ -32,6 +32,7 @@ import torch
 
 from source.backends import unavailable_reason
 from source.configs import SAEShape, resolve_shapes
+from source.evaluation import trained
 from source.evaluation.environment import collect_environment
 from source.evaluation.records import save_run
 from source.evaluation.step import build_step
@@ -62,9 +63,12 @@ def run_trace_benchmark(
     dead_fractions: Sequence[float],
     steps: int,
     results: Path | None,
+    data: str = trained.RANDOM,
 ) -> list[dict]:
     """
     Traces the training step and returns one record per shape, dead fraction and implementation.
+
+    With trained data, each shape has the one dead fraction of its trained SAE, as in the step benchmark.
 
     The Nsight Systems reports stay in scratch/trace/ and open in the Nsight Systems GUI. If
     `results` is a directory, the run is saved there.
@@ -73,19 +77,20 @@ def run_trace_benchmark(
         raise RuntimeError("nsys is not on PATH. On ada, run `module load u22/cuda/12.6` first.")
     environment = collect_environment()
     TRACE_DIR.mkdir(parents=True, exist_ok=True)
-    print(f"Nsight Systems trace of the SAE training step on {environment.gpu}, {steps} steps each")
+    print(f"Nsight Systems trace of the SAE training step on {environment.gpu}, {data} data, {steps} steps each")
     print(TABLE.header())
 
     records = []
     for shape in shapes:
-        for dead_fraction in dead_fractions:
+        for dead_fraction in trained.dead_fractions(shape, dead_fractions, data):
             for implementation in implementations:
                 record = {
                     "shape": asdict(shape),
+                    "data": data,
                     "dead_fraction": dead_fraction,
                     "implementation": implementation,
                 }
-                record |= trace_implementation(implementation, shape, dead_fraction, steps)
+                record |= trace_implementation(implementation, shape, dead_fraction, steps, data)
                 records.append(record)
                 largest = record["kernels"][0]["name"] if record["status"] == "ok" else None
                 row = TABLE.row(
@@ -105,6 +110,7 @@ def run_trace_benchmark(
         parameters = {
             "implementations": list(implementations),
             "dead_fractions": list(dead_fractions),
+            "data": data,
             "steps": steps,
             "warmup_steps": WARMUP_STEPS,
         }
@@ -113,7 +119,9 @@ def run_trace_benchmark(
     return records
 
 
-def trace_implementation(implementation: str, shape: SAEShape, dead_fraction: float, steps: int) -> dict:
+def trace_implementation(
+    implementation: str, shape: SAEShape, dead_fraction: float, steps: int, data: str
+) -> dict:
     """
     Traces one implementation in a child process and summarizes the trace.
 
@@ -125,7 +133,7 @@ def trace_implementation(implementation: str, shape: SAEShape, dead_fraction: fl
         return {"status": "unavailable"}
     # The dead fraction goes into the name as a percentage, because a dot in the name would look like
     # a file extension to nsys.
-    report = TRACE_DIR / f"{implementation}_{shape.name}_dead{round(100 * dead_fraction)}"
+    report = TRACE_DIR / f"{implementation}_{shape.name}_{data}_dead{round(100 * dead_fraction)}"
     command = [
         "nsys",
         "profile",
@@ -146,6 +154,7 @@ def trace_implementation(implementation: str, shape: SAEShape, dead_fraction: fl
         shape.name,
         str(dead_fraction),
         str(steps),
+        data,
     ]
     # With the default nsys settings and parallel compilation, the compiled implementation crashed under
     # nsys. It runs with node-level CUDA graph tracing and with compilation in the child process itself.
@@ -216,9 +225,9 @@ def summarize(operations: list[tuple[int, int, str]], steps: int) -> dict:
     }
 
 
-def run_traced_steps(implementation: str, name: str, dead_fraction: float, steps: int) -> None:
+def run_traced_steps(implementation: str, name: str, dead_fraction: float, steps: int, data: str) -> None:
     """Runs in the child process under nsys. Only the steps between start and stop are recorded."""
-    step = build_step(implementation, resolve_shapes([name])[0], dead_fraction)
+    step = build_step(implementation, resolve_shapes([name])[0], dead_fraction, data)
     for _ in range(WARMUP_STEPS):
         step()
     torch.cuda.synchronize()
@@ -230,5 +239,5 @@ def run_traced_steps(implementation: str, name: str, dead_fraction: float, steps
 
 
 if __name__ == "__main__":
-    implementation, name, dead_fraction, steps = sys.argv[1:]
-    run_traced_steps(implementation, name, float(dead_fraction), int(steps))
+    implementation, name, dead_fraction, steps, data = sys.argv[1:]
+    run_traced_steps(implementation, name, float(dead_fraction), int(steps), data)

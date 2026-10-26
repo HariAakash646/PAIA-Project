@@ -22,21 +22,37 @@ import torch
 from baseline.vendor.sparsify import SparseCoder, SparseCoderConfig
 from source.configs import SAEShape
 from source.evaluation.step import CLIPPING
+from source.evaluation.trained import TrainedInputs
 
 # sae_lens weights the AuxK loss by 1, so sparsify's auxk_alpha is set to the same value.
 AUXK_ALPHA = 1.0
 
 
 def build_step(
-    shape: SAEShape, dead_fraction: float, learning_rate: float, max_gradient_norm: float
+    shape: SAEShape,
+    dead_fraction: float,
+    learning_rate: float,
+    max_gradient_norm: float,
+    trained: TrainedInputs | None = None,
 ) -> Callable[[], None]:
-    """Creates a sparsify SAE, an optimizer and a batch of random inputs, and returns one training step."""
+    """
+    Creates a sparsify SAE, an optimizer and a batch of inputs, and returns one training step.
+
+    Without `trained`, the SAE has sparsify's initial weights, the inputs are random and a share of
+    `dead_fraction` of the latents is dead. With it, the SAE starts from the trained sae_lens weights
+    and runs on the trained inputs.
+    """
     torch.manual_seed(0)
     config = SparseCoderConfig(num_latents=shape.d_sae, k=shape.k)
     sae = SparseCoder(shape.d_in, config, device="cuda", dtype=torch.float32)
+    if trained is None:
+        inputs = torch.randn(shape.batch, shape.d_in, device="cuda")
+        dead = torch.rand(shape.d_sae, device="cuda") < dead_fraction
+    else:
+        load_trained_weights(sae, trained)
+        inputs = trained.activations.cuda()
+        dead = trained.dead.cuda()
     optimizer = torch.optim.Adam(sae.parameters(), lr=learning_rate)
-    inputs = torch.randn(shape.batch, shape.d_in, device="cuda")
-    dead = torch.rand(shape.d_sae, device="cuda") < dead_fraction
 
     # SparseCoder.forward runs under a bfloat16 autocast wherever PyTorch reports bfloat16 support,
     # which includes GPUs that only emulate it. __wrapped__ is the forward pass without the
@@ -53,3 +69,21 @@ def build_step(
         optimizer.zero_grad()
 
     return step
+
+
+@torch.no_grad()
+def load_trained_weights(sae: SparseCoder, trained: TrainedInputs) -> None:
+    """
+    Copies trained sae_lens weights into a sparsify SAE.
+
+    sparsify stores the encoder as a linear layer with one row per latent, so it gets the transpose of
+    W_enc. sae_lens multiplies the pre-activations by the decoder norms before the top-k, and sparsify
+    does not, so the norms are folded into the encoder and divided out of the decoder. Both SAEs then
+    select the same latents and compute the same reconstruction.
+    """
+    weights = {name: value.cuda() for name, value in trained.weights.items()}
+    norms = weights["W_dec"].norm(dim=-1)
+    sae.encoder.weight.copy_((weights["W_enc"] * norms).T)
+    sae.encoder.bias.copy_(weights["b_enc"] * norms)
+    sae.W_dec.copy_(weights["W_dec"] / norms.unsqueeze(-1))
+    sae.b_dec.copy_(weights["b_dec"])

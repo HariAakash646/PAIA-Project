@@ -37,6 +37,7 @@ from torch.profiler import ProfilerActivity, profile
 
 from source.backends import unavailable_reason
 from source.configs import SAEShape
+from source.evaluation import trained
 from source.evaluation.environment import collect_environment
 from source.evaluation.records import save_run
 from source.evaluation.step import CLIPPING, build_step
@@ -109,28 +110,32 @@ def run_stage_benchmark(
     dead_fractions: Sequence[float],
     steps: int,
     results: Path | None,
+    data: str = trained.RANDOM,
 ) -> list[dict]:
     """
     Profiles the training step and returns one record per shape, dead fraction and implementation.
+
+    With trained data, each shape has the one dead fraction of its trained SAE, as in the step benchmark.
 
     The table shows the share of the kernel time, in percent, of the encoder product, the
     selection, the four backward products, the sparse operations, the elementwise kernels of both
     passes, and the optimizer. If `results` is a directory, the run is saved there.
     """
     environment = collect_environment()
-    print(f"stage breakdown of the SAE training step on {environment.gpu}, {steps} steps each")
+    print(f"stage breakdown of the SAE training step on {environment.gpu}, {data} data, {steps} steps each")
     print(TABLE.header())
 
     records = []
     for shape in shapes:
-        for dead_fraction in dead_fractions:
+        for dead_fraction in trained.dead_fractions(shape, dead_fractions, data):
             for implementation in implementations:
                 record = {
                     "shape": asdict(shape),
+                    "data": data,
                     "dead_fraction": dead_fraction,
                     "implementation": implementation,
                 }
-                record |= profile_implementation(implementation, shape, dead_fraction, steps)
+                record |= profile_implementation(implementation, shape, dead_fraction, steps, data)
                 records.append(record)
                 print(table_row(record), flush=True)
 
@@ -138,6 +143,7 @@ def run_stage_benchmark(
         parameters = {
             "implementations": list(implementations),
             "dead_fractions": list(dead_fractions),
+            "data": data,
             "steps": steps,
             "warmup_steps": WARMUP_STEPS,
         }
@@ -180,7 +186,9 @@ def table_row(record: dict) -> str:
     )
 
 
-def profile_implementation(implementation: str, shape: SAEShape, dead_fraction: float, steps: int) -> dict:
+def profile_implementation(
+    implementation: str, shape: SAEShape, dead_fraction: float, steps: int, data: str
+) -> dict:
     """
     Profiles one implementation and returns its stages per step.
 
@@ -192,7 +200,7 @@ def profile_implementation(implementation: str, shape: SAEShape, dead_fraction: 
     if implementation not in SAE_LENS_IMPLEMENTATIONS and unavailable_reason(implementation) is not None:
         return {"status": "unavailable"}
     try:
-        step = build_step(implementation, shape, dead_fraction)
+        step = build_step(implementation, shape, dead_fraction, data)
         for _ in range(WARMUP_STEPS):
             step()
         torch.cuda.synchronize()

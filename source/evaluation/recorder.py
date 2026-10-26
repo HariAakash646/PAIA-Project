@@ -100,6 +100,8 @@ class TrainingRecorder:
         self.seconds: float | None = None
         self.joules: float | None = None
         self.peak_memory_bytes: int | None = None
+        # The raw activations of the last step, which the benchmarks with trained data run on.
+        self.last_batch: torch.Tensor | None = None
 
     def step(self, batch: torch.Tensor):
         trainer = self.trainer
@@ -123,6 +125,7 @@ class TrainingRecorder:
             self.history.append({"step": number, **plain(metrics)})
         last = trainer.n_training_samples >= trainer.cfg.total_training_samples
         if last:
+            self.last_batch = batch.detach()
             self.evaluate(number, FINAL_EVALUATION_BATCHES)
             self.seconds = time.perf_counter() - self.started - self.evaluation_seconds
             self.joules = self.window.stop() - self.evaluation_joules

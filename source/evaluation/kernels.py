@@ -21,10 +21,10 @@ import torch
 
 from source.backends import load_backend, unavailable_reason
 from source.configs import SAEShape
+from source.evaluation import trained
 from source.evaluation.correctness import (
     IncorrectOutput,
     check_within_bound,
-    sparse_decode_inputs,
     sparse_decode_reference,
 )
 from source.evaluation.energy import EnergyMeter, EnergyProtocol
@@ -75,9 +75,13 @@ def run_kernel_benchmark(
     energy: EnergyProtocol | None,
     index_dtype: torch.dtype,
     results: Path | None,
+    data: str = trained.RANDOM,
 ) -> list[dict]:
     """
     Benchmarks sparse_decode and returns one record per shape and backend.
+
+    With trained data, the indices and values are the top-k latents that a trained SAE selects for its
+    last training batch, and the weights are its decoder.
 
     The speedup of a backend is the median time of the `baseline` backend divided by its own. If
     `energy` is None, the benchmark skips the energy measurement. If `results` is a directory, the run
@@ -85,19 +89,19 @@ def run_kernel_benchmark(
     """
     environment = collect_environment()
     meter = None if energy is None else EnergyMeter()
-    print(f"sparse_decode on {environment.gpu} (peak {environment.peak_bandwidth_gbs:.0f} GB/s)")
+    print(f"sparse_decode on {environment.gpu} (peak {environment.peak_bandwidth_gbs:.0f} GB/s), {data} data")
     if meter is not None:
         print(f"energy from the NVML {meter.source}, idle power {meter.idle_watts:.1f} W")
     print(TABLE.header())
 
     records = []
     for shape in shapes:
-        inputs = sparse_decode_inputs(shape, index_dtype)
+        inputs = trained.sparse_decode_inputs(shape, index_dtype, data)
         reference = sparse_decode_reference(*inputs)
         traffic = sparse_decode_bytes(*inputs)
         medians: dict[str, float] = {}
         for backend in backends:
-            record = {"shape": asdict(shape), "backend": backend, "bytes": traffic}
+            record = {"shape": asdict(shape), "data": data, "backend": backend, "bytes": traffic}
             record |= check_and_measure(backend, inputs, reference, protocol, meter, energy)
             median = iqr = variation = effective = compulsory = millijoules = speedup = None
             if record["status"] == "ok":
@@ -133,7 +137,12 @@ def run_kernel_benchmark(
         torch.cuda.empty_cache()
 
     if results is not None:
-        parameters = {"backends": list(backends), "baseline": baseline, "index_dtype": str(index_dtype)}
+        parameters = {
+            "backends": list(backends),
+            "baseline": baseline,
+            "index_dtype": str(index_dtype),
+            "data": data,
+        }
         if energy is not None:
             parameters["energy"] = asdict(energy)
         path = save_run(results, "kernels", environment, protocol, parameters, records)

@@ -51,7 +51,9 @@ GPU.
 
 Every command takes `--help`. `--shapes` takes a set name (`dev`, `auxk`, `proposal`) or a shape
 name (`d1024-n32k-k32`, `d640-n16k-k64`). A shape name gives d_in, d_sae in units of 1024 and k. `--no-save` prints the table without writing a result file, and
-`--no-energy` skips the energy measurement. `step`, `stages` and `trace` take `--implementations` from
+`--no-energy` skips the energy measurement. `kernels`, `counters`, `step`, `stages` and `trace` take
+`--data trained` with `--shapes proposal`, which runs them on the final weights, dead latents and last
+training batch of the dense SAE that `fsae train` saved for each base model, in place of random inputs. `step`, `stages` and `trace` take `--implementations` from
 `dense` (the `sae_lens` step), `compiled` (the same step under `torch.compile`), `torchsparse` (the
 `sae_lens` step with sparse activations), `sparsify` (the step of EleutherAI's sparsify library), and
 the backends `torch` (gathers), `openai` (OpenAI's Triton kernels), `triton` and `cuda`.

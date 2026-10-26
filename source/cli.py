@@ -52,6 +52,7 @@ def main(arguments: list[str] | None = None) -> None:
     kernels.add_argument("--baseline", default="torch", choices=BACKEND_NAMES, help="speedup denominator")
     kernels.add_argument("--shapes", nargs="+", default=["dev", "auxk"], help=SHAPES_HELP)
     kernels.add_argument("--index-dtype", default="int64", choices=["int32", "int64"])
+    add_data_argument(kernels)
     add_measurement_arguments(kernels)
     kernels.set_defaults(command=run_kernels)
 
@@ -59,6 +60,7 @@ def main(arguments: list[str] | None = None) -> None:
     step.add_argument("--implementations", nargs="+", default=["dense", "triton"], choices=IMPLEMENTATIONS)
     step.add_argument("--shapes", nargs="+", default=["dev"], help=SHAPES_HELP)
     step.add_argument("--dead-fractions", nargs="+", type=float, default=[0.0, 0.3])
+    add_data_argument(step)
     add_measurement_arguments(step)
     step.set_defaults(command=run_step)
 
@@ -67,6 +69,7 @@ def main(arguments: list[str] | None = None) -> None:
     trace.add_argument("--shapes", nargs="+", default=["dev"], help=SHAPES_HELP)
     trace.add_argument("--dead-fractions", nargs="+", type=float, default=[0.0, 0.3])
     trace.add_argument("--steps", type=int, default=10, help="traced steps per implementation (default: 10)")
+    add_data_argument(trace)
     add_output_arguments(trace)
     trace.set_defaults(command=run_trace)
 
@@ -75,6 +78,7 @@ def main(arguments: list[str] | None = None) -> None:
     stages.add_argument("--shapes", nargs="+", default=["dev"], help=SHAPES_HELP)
     stages.add_argument("--dead-fractions", nargs="+", type=float, default=[0.0, 0.3])
     stages.add_argument("--steps", type=int, default=5, help="profiled steps per implementation (default: 5)")
+    add_data_argument(stages)
     add_output_arguments(stages)
     stages.set_defaults(command=run_stages)
 
@@ -82,6 +86,7 @@ def main(arguments: list[str] | None = None) -> None:
     counters.add_argument("--backends", nargs="+", default=list(BACKEND_NAMES), choices=BACKEND_NAMES)
     counters.add_argument("--shapes", nargs="+", default=["dev", "auxk"], help=SHAPES_HELP)
     counters.add_argument("--index-dtype", default="int64", choices=["int32", "int64"])
+    add_data_argument(counters)
     add_output_arguments(counters)
     counters.set_defaults(command=run_counters)
 
@@ -152,6 +157,18 @@ def add_measurement_arguments(parser: argparse.ArgumentParser) -> None:
     add_output_arguments(parser)
 
 
+def add_data_argument(parser: argparse.ArgumentParser) -> None:
+    # These are RANDOM and TRAINED in source/evaluation/trained.py. They are listed here so that --help
+    # works without importing torch.
+    parser.add_argument(
+        "--data",
+        default="random",
+        choices=["random", "trained"],
+        help="random inputs, or the weights, dead latents and last batch of the trained dense SAEs, "
+        "which need --shapes proposal (default: random)",
+    )
+
+
 def add_output_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     parser.add_argument("--no-save", action="store_true", help="print the table without saving the run")
@@ -199,6 +216,7 @@ def run_kernels(options: argparse.Namespace) -> None:
         energy=energy_protocol(options),
         index_dtype=getattr(torch, options.index_dtype),
         results=None if options.no_save else options.results_dir,
+        data=options.data,
     )
     # The job fails if any kernel gave a wrong answer.
     raise SystemExit(1 if any(record["status"] == "incorrect" for record in records) else 0)
@@ -215,6 +233,7 @@ def run_step(options: argparse.Namespace) -> None:
         protocol=TimingProtocol(options.warmup, options.repetitions),
         energy=energy_protocol(options),
         results=None if options.no_save else options.results_dir,
+        data=options.data,
     )
 
 
@@ -227,6 +246,7 @@ def run_trace(options: argparse.Namespace) -> None:
         dead_fractions=options.dead_fractions,
         steps=options.steps,
         results=None if options.no_save else options.results_dir,
+        data=options.data,
     )
 
 
@@ -239,6 +259,7 @@ def run_stages(options: argparse.Namespace) -> None:
         dead_fractions=options.dead_fractions,
         steps=options.steps,
         results=None if options.no_save else options.results_dir,
+        data=options.data,
     )
 
 
@@ -252,6 +273,7 @@ def run_counters(options: argparse.Namespace) -> None:
         shapes=resolve_shapes(options.shapes),
         index_dtype=getattr(torch, options.index_dtype),
         results=None if options.no_save else options.results_dir,
+        data=options.data,
     )
 
 

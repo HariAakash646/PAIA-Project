@@ -34,7 +34,7 @@ import torch
 
 from source.backends import load_backend, unavailable_reason
 from source.configs import SAEShape, resolve_shapes
-from source.evaluation.correctness import sparse_decode_inputs
+from source.evaluation import trained
 from source.evaluation.environment import collect_environment
 from source.evaluation.kernels import sparse_decode_bytes
 from source.evaluation.records import save_run
@@ -90,10 +90,16 @@ class CounterPermissionError(RuntimeError):
 
 
 def run_counter_benchmark(
-    backends: Sequence[str], shapes: Sequence[SAEShape], index_dtype: torch.dtype, results: Path | None
+    backends: Sequence[str],
+    shapes: Sequence[SAEShape],
+    index_dtype: torch.dtype,
+    results: Path | None,
+    data: str = trained.RANDOM,
 ) -> list[dict]:
     """
     Reads the counters of sparse_decode and returns one record per shape and backend.
+
+    With trained data, the inputs are those of the kernel benchmark on trained data.
 
     Each record also holds the two byte models of the kernel benchmark, so the measured DRAM traffic
     can be compared with them. If `results` is a directory, the run is saved there.
@@ -104,18 +110,18 @@ def run_counter_benchmark(
         raise RuntimeError(f"{NCU} is not an executable file")
     environment = collect_environment()
     COUNTER_DIR.mkdir(parents=True, exist_ok=True)
-    print(f"Nsight Compute counters of sparse_decode on {environment.gpu}")
+    print(f"Nsight Compute counters of sparse_decode on {environment.gpu}, {data} data")
     print(TABLE.header())
 
     records = []
     for shape in shapes:
-        traffic = sparse_decode_bytes(*sparse_decode_inputs(shape, index_dtype))
+        traffic = sparse_decode_bytes(*trained.sparse_decode_inputs(shape, index_dtype, data))
         for backend in backends:
-            record = {"shape": asdict(shape), "backend": backend, "bytes": traffic}
+            record = {"shape": asdict(shape), "data": data, "backend": backend, "bytes": traffic}
             if unavailable_reason(backend) is not None:
                 record["status"] = "unavailable"
             else:
-                record |= {"status": "ok", **read_counters(backend, shape, index_dtype)}
+                record |= {"status": "ok", **read_counters(backend, shape, index_dtype, data)}
             records.append(record)
             measured = bandwidth = fraction = None
             if record["status"] == "ok":
@@ -140,20 +146,25 @@ def run_counter_benchmark(
         torch.cuda.empty_cache()
 
     if results is not None:
-        parameters = {"backends": list(backends), "index_dtype": str(index_dtype), "metrics": METRICS}
+        parameters = {
+            "backends": list(backends),
+            "index_dtype": str(index_dtype),
+            "data": data,
+            "metrics": METRICS,
+        }
         path = save_run(results, "counters", environment, None, parameters, records)
         print(f"\nwrote {path}")
     return records
 
 
-def read_counters(backend: str, shape: SAEShape, index_dtype: torch.dtype) -> dict:
+def read_counters(backend: str, shape: SAEShape, index_dtype: torch.dtype, data: str) -> dict:
     """
     Runs one sparse_decode call under Nsight Compute and returns its counters.
 
     Byte counts and the duration (in seconds) are summed over the kernels of the call. The L2 hit rate
     and the occupancy are averaged over the kernels, weighted by their duration.
     """
-    log = COUNTER_DIR / f"{backend}_{shape.name}.csv"
+    log = COUNTER_DIR / f"{backend}_{shape.name}_{data}.csv"
     command = [
         NCU,
         "--profile-from-start",
@@ -175,6 +186,7 @@ def read_counters(backend: str, shape: SAEShape, index_dtype: torch.dtype) -> di
         backend,
         shape.name,
         str(index_dtype).removeprefix("torch."),
+        data,
     ]
     child = subprocess.run(command, capture_output=True, text=True)
     output = log.read_text() if log.exists() else ""
@@ -225,9 +237,9 @@ def parse_counters(output: str) -> list[dict]:
     return kernels
 
 
-def run_measured_call(backend: str, name: str, index_dtype: str) -> None:
+def run_measured_call(backend: str, name: str, index_dtype: str, data: str) -> None:
     """Runs in the child process under ncu. Only the call between start and stop is measured."""
-    inputs = sparse_decode_inputs(resolve_shapes([name])[0], getattr(torch, index_dtype))
+    inputs = trained.sparse_decode_inputs(resolve_shapes([name])[0], getattr(torch, index_dtype), data)
     kernel = load_backend(backend).sparse_decode
     for _ in range(2):
         kernel(*inputs)
@@ -239,5 +251,5 @@ def run_measured_call(backend: str, name: str, index_dtype: str) -> None:
 
 
 if __name__ == "__main__":
-    backend, name, index_dtype = sys.argv[1:]
-    run_measured_call(backend, name, index_dtype)
+    backend, name, index_dtype, data = sys.argv[1:]
+    run_measured_call(backend, name, index_dtype, data)
