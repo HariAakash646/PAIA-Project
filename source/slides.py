@@ -38,14 +38,15 @@ LABELS = {
 BASELINES = ("dense", "compiled", "sparsify", "openai", "torch")
 OURS = ("triton", "cuda")
 
-# The stages of the dense step, as (label, stage names in the stage result file).
+# The stages of the dense step, as (label, stage names in the stage result file). The labels are short,
+# because the stage plot is half as wide as the slide.
 STAGES = (
-    ("five products that sparsity shrinks", ("decoder product", "latent gradient", "decoder weight gradient",
-                                              "input gradient", "encoder weight gradient")),
-    ("elementwise kernels", ("forward elementwise", "backward elementwise")),
-    ("optimizer and gradient clipping", ("optimizer", "gradient clipping")),
-    ("encoder product", ("encoder product",)),
-    ("top-k selection", ("top-k selection",)),
+    ("5 shrinkable\nproducts", ("decoder product", "latent gradient", "decoder weight gradient",
+                                "input gradient", "encoder weight gradient")),
+    ("elementwise", ("forward elementwise", "backward elementwise")),
+    ("optimizer", ("optimizer", "gradient clipping")),
+    ("encoder\nproduct", ("encoder product",)),
+    ("top-k", ("top-k selection",)),
 )
 
 
@@ -132,14 +133,12 @@ def dense_stages(stages: dict) -> Figure:
     total = record["kernel_ms"]
     times = {label: sum(record["stages"].get(name, {"ms": 0.0})["ms"] for name in names) for label, names in STAGES}
     labels = sorted(times, key=times.get)
-    figure, axes = plt.subplots(layout="constrained", figsize=(WIDTH, HEIGHT * 0.85))
+    figure, axes = plt.subplots(layout="constrained", figsize=(WIDTH / 2, HEIGHT))
     bars = axes.barh(labels, [times[label] for label in labels], height=0.6, color=COLORS["dense"])
-    axes.bar_label(
-        bars, [f"{times[label]:.1f} ms, {100 * times[label] / total:.0f}%" for label in labels], padding=3, fontsize=9
-    )
-    axes.set_xlim(0, max(times.values()) * 1.35)
-    axes.set_xlabel(f"GPU time per step (ms), of {total:.1f} ms in total")
-    axes.set_title(f"dense step on {MODELS[EXAMPLE].replace(chr(10), ' ')}, 4096 tokens", loc="left")
+    axes.bar_label(bars, [f"{100 * times[label] / total:.0f}%" for label in labels], padding=3, fontsize=9)
+    axes.set_xlim(0, max(times.values()) * 1.3)
+    axes.set_xlabel(f"ms of the {total:.1f} ms step")
+    axes.set_title(f"dense step, {MODELS[EXAMPLE].replace(chr(10), ' ')}", loc="left")
     axes.grid(axis="y", visible=False)
     axes.grid(axis="x", visible=True)
     axes.spines["left"].set_visible(False)
@@ -170,34 +169,34 @@ def roofline(counters: dict) -> Figure | None:
         traffic = row["dram_read_bytes"] + row["dram_write_bytes"]
         points[row["backend"]] = (operations / traffic, operations / row["duration"])
 
-    figure, axes = plt.subplots(layout="constrained", figsize=(WIDTH, HEIGHT))
+    figure, axes = plt.subplots(layout="constrained", figsize=(WIDTH / 2, HEIGHT))
     low, high = 0.05, ridge * 8
     axes.plot([low, ridge, high], [low * bandwidth, peak, peak], color=INK, linewidth=1.4)
     # A dotted line at the ridge divides the two regions.
     axes.axvline(ridge, color=SECONDARY_INK, linewidth=0.8, linestyle=(0, (1, 2)))
-    axes.text(0.07, peak * 0.5, "memory-bound region,\nlimited by DRAM bandwidth", fontsize=8.5, color=INK, va="top")
-    axes.text(high / 1.2, peak / 6, "compute-bound region,\nlimited by FP32 rate", fontsize=8.5, color=INK, ha="right")
-    axes.text(high / 1.2, peak * 1.3, f"peak {peak / 1e12:.1f} TFLOP/s", fontsize=8, color=SECONDARY_INK, ha="right")
-    axes.text(ridge / 250, ridge / 250 * bandwidth * 2.6, f"peak {bandwidth / 1e9:.0f} GB/s", fontsize=8,
-              color=SECONDARY_INK, ha="center", rotation=33)
+    axes.text(0.07, peak * 0.6, "memory-\nbound", fontsize=9, color=INK, va="top")
+    axes.text(high / 1.3, peak / 4, "compute-\nbound", fontsize=9, color=INK, ha="right", va="top")
+    axes.text(high / 1.3, peak * 1.3, f"{peak / 1e12:.1f} TFLOP/s", fontsize=7.5, color=SECONDARY_INK, ha="right")
+    axes.text(0.09, 0.09 * bandwidth * 3.2, f"{bandwidth / 1e9:.0f} GB/s", fontsize=7.5,
+              color=SECONDARY_INK, ha="center", rotation=40)
     # The Triton and CUDA kernels sit at nearly the same point, so they share one label.
-    names = {"torch": "gather", "openai": "OpenAI", "cuda": "Triton and CUDA (ours)"}
-    places = {"torch": (1.4, 1.0, "left"), "openai": (0.7, 1.0, "right"), "cuda": (1.4, 1.0, "left")}
+    names = {"torch": "gather", "openai": "OpenAI", "cuda": "Triton,\nCUDA"}
+    places = {"torch": (1.5, 1.0, "left"), "openai": (0.65, 1.0, "right"), "cuda": (1.5, 0.75, "left")}
     for backend, (intensity, rate) in points.items():
-        axes.plot(intensity, rate, "o", color=COLORS[backend], markersize=8, markeredgecolor="white",
+        axes.plot(intensity, rate, "o", color=COLORS[backend], markersize=7, markeredgecolor="white",
                   markeredgewidth=0.8)
         if backend in names:
             dx, dy, align = places[backend]
-            axes.text(intensity * dx, rate * dy, names[backend], fontsize=9, color=INK, va="center", ha=align)
+            axes.text(intensity * dx, rate * dy, names[backend], fontsize=8.5, color=INK, va="center", ha=align)
     axes.set_xscale("log")
     axes.set_yscale("log")
     axes.set_xlim(low, high)
     axes.set_ylim(low * bandwidth / 2, peak * 3)
     axes.xaxis.set_major_formatter(plt.FuncFormatter(lambda value, _: f"{value:g}"))
     axes.yaxis.set_major_formatter(plt.FuncFormatter(lambda value, _: f"{value / 1e12:g}"))
-    axes.set_xlabel("floating-point operations per DRAM byte")
-    axes.set_ylabel("TFLOP/s, higher is better")
-    axes.set_title(f"sparse_decode on {MODELS[EXAMPLE].replace(chr(10), ' ')}, from Nsight Compute", loc="left")
+    axes.set_xlabel("FLOP per DRAM byte")
+    axes.set_ylabel("TFLOP/s")
+    axes.set_title("sparse_decode roofline", loc="left")
     axes.grid(axis="x", visible=True)
     return figure
 
