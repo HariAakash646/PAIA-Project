@@ -92,32 +92,25 @@
   }
 \end{frame}
 
-\begin{frame}{Baseline Results}
-  \centering
-  \includegraphics[width=\linewidth]{slide_baselines}
+\begin{frame}{Baseline Results and Profiler Analysis}
+  % The baselines take the left of the slide, and the two profiler plots are stacked on the right. The
+  % box is wider than the text, so the plots also use the side margins.
+  \makebox[\linewidth][c]{%
+    \hspace{-0.05\linewidth}% Centres the box between the slide edges.
+    \begin{minipage}[c]{0.76\linewidth}
+      \includegraphics[width=\linewidth]{slide_baselines}
+    \end{minipage}\hspace{0.02\linewidth}%
+    \begin{minipage}[c]{0.29\linewidth}
+      \includegraphics[width=\linewidth]{slide_stages}\\[0.2em]
+      \includegraphics[width=\linewidth]{slide_roofline}
+    \end{minipage}}
 
   \note{
-    Each group of bars is one model, and each bar is one baseline, without dead latents. The left plot is the median time of one training step on 4096 tokens. The right plot is the energy of one step from the NVML energy counter, scaled to $10^9$ tokens. It leaves out the activation pipeline.
+    The top row shows the baselines. The bottom row shows where the time goes: the stage split of the dense step on the left, and the \kernel{sparse\_decode} kernels on the roofline of the RTX 4090 on the right.
+    In the top row, each group of bars is one model, and each bar is one baseline, without dead latents. The left plot is the median time of one training step on 4096 tokens. The right plot is the energy of one step from the NVML energy counter, scaled to $10^9$ tokens. It leaves out the activation pipeline.
     The step times in ms on Gemma 3 270M, Qwen3 0.6B, Gemma 3 1B and Qwen3 1.7B are 26.3, 54.8, 69.8 and 95.8 for dense; 11.0, 21.4, 25.9 and 42.9 for \texttt{sparsify}; 12.1, 22.8, 29.0 and 41.2 for OpenAI; and 15.7, 31.5, 37.8 and 79.2 for gather. The throughput is 4096 tokens divided by the step time, so the dense step trains 156,000 tokens per second on Gemma 3 270M and 43,000 on Qwen3 1.7B.
     The dense step needs 0.73, 1.45, 1.91 and 2.52~kWh per $10^9$ tokens on the four models, and the \texttt{sparsify} step 0.25, 0.51, 0.61 and 1.11~kWh. The \texttt{torchsparse} option of \texttt{sae\_lens} fails in the backward pass on every shape, because PyTorch has no sparse CUDA kernel for \texttt{view}.
     With 30\% dead latents, the AuxK loss runs as well, and the dense step takes 41.9, 84.7, 106.1 and 143.5~ms. The gather step is then slower than the dense step on the three smaller models and runs out of memory on Qwen3 1.7B.
-  }
-\end{frame}
-
-\begin{frame}{Profiler Analysis}
-  \begin{columns}[T]
-    \begin{column}{0.5\textwidth}
-      \centering
-      \includegraphics[width=\linewidth]{slide_stages}
-    \end{column}
-    \begin{column}{0.5\textwidth}
-      \centering
-      \includegraphics[width=\linewidth]{slide_roofline}
-    \end{column}
-  \end{columns}
-
-  \note{
-    The left plot splits the GPU time of the dense step into stages, and the right plot places the \kernel{sparse\_decode} kernels on the roofline of the RTX 4090.
     The PyTorch profiler assigns every kernel of the dense step to a stage. On Qwen3 0.6B without dead latents, the step takes 53.9~ms of kernel time. The five products after the encoder take 24.6~ms, the elementwise kernels on the dense latent tensors 15.2~ms, the optimizer and the gradient clipping 6.3~ms, the encoder product 4.7~ms and the top-$k$ selection 3.1~ms.
     Sparsity removes the first bar and most of the second. In our CUDA step, the sparse kernels take 1.3 of 21.2~ms, and the encoder product and the top-$k$ take 37\%. Nsight Systems traces of 10 steps show that the GPU idles for 2.0\% of the dense step and 9.4\% of the CUDA step, which launch 122 and 164 kernels per step.
     Each point is one \kernel{sparse\_decode} call on the Qwen3 0.6B shape, measured with Nsight Compute. A call does $2Bkd$ floating-point operations. The x axis divides them by the DRAM bytes that the counters measured, and the y axis by the measured duration. The sloped line is the measured 1008~GB/s peak DRAM bandwidth, and the flat line is the 82.6~TFLOP/s FP32 peak from NVIDIA's Ada architecture whitepaper, so the ridge lies at 82 operations per byte.
@@ -129,7 +122,7 @@
 
 \begin{frame}{Proposed Approach}
   \begin{itemize}
-    \item Our sparse step runs the five shrinkable products on three kernels, each written in CUDA and compared against the OpenAI Triton implementation.
+    \item Our sparse step runs the five shrinkable products on three kernels, each written in CUDA and compared against the OpenAI implementation.
     \begin{itemize}
       \item \kernel{sparse\_dot} takes the dot product of a token's row with each of its selected weight rows.
       \item \kernel{sparse\_decode} sums the selected weight rows of a token, each scaled by its value.
@@ -282,13 +275,118 @@
   }
 \end{frame}
 
+\begin{frame}{A Closer Look at the Kernels}
+  \centering
+  \footnotesize
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabular}{@{}r l l l@{}}
+    \hline
+    & \textbf{Kernel} & \textbf{Inputs} & \textbf{Output} \\
+    \hline
+    \multicolumn{4}{@{}l}{\textit{forward pass}} \\
+    1 & \kernel{sparse\_dot} & $x$: $B \times d$,\enspace $W_\mathrm{enc}^\top$: $n \times d$,\enspace indices: $B \times k$ & $v$: $B \times k$ \\
+    2 & \kernel{sparse\_decode} & indices: $B \times k$,\enspace $v$: $B \times k$,\enspace $W_\mathrm{dec}$: $n \times d$ & $\hat{x}$: $B \times d$ \\
+    \hline
+    \multicolumn{4}{@{}l}{\textit{backward pass}} \\
+    3 & \kernel{sparse\_dot} & $\partial\hat{x}$: $B \times d$,\enspace $W_\mathrm{dec}$: $n \times d$,\enspace indices: $B \times k$ & $\partial v$: $B \times k$ \\
+    4 & \kernel{scatter\_add} & indices: $B \times k$,\enspace $v$: $B \times k$,\enspace $\partial\hat{x}$: $B \times d$ & $\partial W_\mathrm{dec}$: $n \times d$ \\
+    5 & \kernel{sparse\_decode} & indices: $B \times k$,\enspace $\partial h$: $B \times k$,\enspace $W_\mathrm{enc}^\top$: $n \times d$ & $\partial x$: $B \times d$ \\
+    6 & \kernel{scatter\_add} & indices: $B \times k$,\enspace $\partial h$: $B \times k$,\enspace $x$: $B \times d$ & $\partial W_\mathrm{enc}^\top$: $n \times d$ \\
+    \hline
+  \end{tabular}
+
+  \vspace{1em}
+  \raggedright
+  \begin{itemize}\small
+    \item AuxK runs all six again with $k_\mathrm{aux}$ in place of $k$, so its selections are $B \times k_\mathrm{aux}$.
+    \item The kernels only ever see $B \times k$ selections and weight matrices of $n \times d$. No $B \times n$ tensor passes through them.
+  \end{itemize}
+
+  \note{
+    $B$ is the number of tokens, $d$ the model width, $n$ the number of latents and $k$ the number selected per token. At the Gemma 3 270M shape with $B = 4096$, $d = 640$, $n = 20{,}480$ and $k = 32$, a $B \times k$ tensor holds 131,072 entries, while the dense $B \times n$ tensor would hold 84 million.
+    Every kernel reads its weights as one row per latent, so the encoder kernels get $W_\mathrm{enc}^\top$, an $n \times d$ copy of the $d \times n$ matrix that \texttt{sae\_lens} stores. Row 6 therefore returns the gradient of $W_\mathrm{enc}^\top$, and autograd transposes it back.
+    $\partial h$ is $\partial v$ after the ReLU mask, which zeroes the entries whose value was not positive. In AuxK there is no ReLU, so $\partial h$ equals $\partial v_\mathrm{aux}$.
+    The table lists the backward kernels in the order of the diagram. Autograd decides the actual order, and the decoder kernels must run before the encoder kernels, because rows 5 and 6 need $\partial h$, which comes from row 3.
+  }
+\end{frame}
+
+\begin{frame}{\kernel{scatter\_add}}
+  \centering
+  \tikzset{
+    k/.style={kernel, text width=, minimum width=5.6em, minimum height=2.6em},
+    t/.style={tensor, text width=, minimum width=3.4em, minimum height=2.6em},
+  }
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[>={Stealth[length=4pt]}, font=\scriptsize]
+    \node[t] (i) at (0, 0) {indices\\ $B \times k$};
+    \node[k] (s1) at (2.3, 0) {1. keys and\\ positions};
+    \node[k] (s2) at (4.75, 0) {2. radix sort\\ (CUB)};
+    \node[k] (s3) at (7.2, 0) {3. row starts};
+    \node[k] (s4) at (9.65, 0) {4. row sums};
+    \node[t] (w) at (11.95, 0) {$\partial W$\\ $n \times d$};
+    \foreach \a/\b in {i/s1, s1/s2, s2/s3, s3/s4, s4/w} \draw[->] (\a) -- (\b);
+    \node[t] (xv) at (9.65, -1.5) {$x$ or $\partial\hat{x}$: $B \times d$,\enspace values: $B \times k$};
+    \draw[->] (xv) -- (s4);
+  \end{tikzpicture}}
+
+  \vspace{0.8em}
+  \raggedright
+  \begin{itemize}\small
+    \item Many tokens select the same latent, so adding each selection into its row would need atomics.
+    \item Instead, a stable radix sort on only the $\lceil \log_2 n \rceil$ bits a latent can use groups the $Bk$ selections by latent.
+    \item A binary search finds where each latent's run starts, and one block row then sums that run into its output row.
+    \item The block stages the run's tokens and values in shared memory, and neighbouring threads read neighbouring columns, so loads are coalesced.
+    \item Every output is written once, with no atomics and no zeroing, so the result is deterministic.
+  \end{itemize}
+
+  \note{
+    \kernel{scatter\_add} computes both weight gradients: the decoder gradient from $\partial\hat{x}$ and $v$, and the encoder gradient from $x$ and $\partial h$. Output row $r$ is the sum of $v_{tj} \cdot x_t$ over every selection $(t, j)$ that chose latent $r$.
+    Step 1 gives every selection a 32-bit key, its latent, and a value, its position $t \cdot k + j$. Step 2 sorts the pairs with \texttt{cub::DeviceRadixSort} on 15 bits for $n = 20{,}480$ instead of 64; the sort is stable, so each run stays in position order and the sums are added in the same order every time. Step 3 binary-searches the sorted keys once per latent and gives an array of $n + 1$ run starts, like the row pointers of a CSR matrix.
+    Step 4 has a grid of $n$ block rows by $\lceil d / 128 \rceil$ blocks. Each block copies up to 128 (token, value) pairs of its run into shared memory, and each of its 128 threads adds them into one output column, unrolled eight times. A latent that no token selected has an empty run, and its block writes zeros, so the output needs no separate zeroing.
+    The OpenAI kernel also sorts, but with a full 64-bit \texttt{torch.sort}, and then adds each run into the output with atomic additions, so its result changes from run to run. Our Triton kernel adds every selection with an atomic addition and does not sort.
+  }
+\end{frame}
+
+\begin{frame}{Results on an RTX 3060 Laptop GPU}
+  \small
+  \begin{itemize}
+    \item Gemma 3 270M, layer 9, with an SAE of $d = 640$, $n = 20{,}480$ and $k = 32$ in 32-bit floats.
+    \item 2500 steps of 4096 tokens, which is 10.24 million tokens of WikiText-103, read from an activation cache.
+    \item AuxK starts at step 1010, after a dead window of 1000 steps, with $k_\mathrm{aux} = 320$.
+  \end{itemize}
+
+  \vspace{0.6em}
+  \centering
+  \footnotesize
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabular}{@{}l r r r@{}}
+    \hline
+    & \textbf{OpenAI} & \textbf{CUDA (ours)} & \textbf{Gain} \\
+    \hline
+    SAE step, median of steps 101--2500 & 205.1~ms & 170.8~ms & $1.20\times$ \\
+    \quad before AuxK, steps 101--1000 & 86.3~ms & 83.5~ms & $1.03\times$ \\
+    \quad with AuxK, steps 1101--2500 & 210.2~ms & 174.4~ms & $1.21\times$ \\
+    Training loop, 2500 steps & 435.9~s & 382.8~s & $1.14\times$ \\
+    Throughput & 23,500 tokens/s & 26,700 tokens/s & $1.14\times$ \\
+    Energy per step & 7.75~J & 6.83~J & 12\% less \\
+    \hline
+  \end{tabular}
+
+  \note{
+    Both runs trained on the same cached activations, so the base model did not run for the training batches and the SAE step took about 94\% of the loop time. The cache holds the float32 activations of 10.24 million tokens, which is 26.3~GB, and the base model wrote it in 16 minutes. The SAE step time is the median of CUDA events around each step, which leave out reading the batch, and the first 100 steps are left out. The loop time includes reading the batches from the cache, and the energy is the NVML energy counter over the loop.
+    Before step 1000 no latent can be dead, so only the main loss runs and the two steps differ by 3\%. AuxK starts at step 1010 in both runs and adds 320 selections per token, and from then on our \kernel{scatter\_add}, \kernel{sparse\_dot} and \kernel{sparse\_decode} save 36~ms per step.
+    The laptop GPU is capped at 45~W, and both runs drew 44.7~W. The CUDA run came second, on a GPU at 63 to 68~°C, and its median SM clock was 558~MHz against 727~MHz for the OpenAI run, so the gain is, if anything, understated.
+    Both runs passed the gradient check against \texttt{sae\_lens} before training, with a largest relative error of $6.5 \times 10^{-7}$. At step 2500, OpenAI and CUDA reach an MSE of 6.00 and 6.04, an explained variance of 0.944 and 0.943, an L0 of 32, and 18,645 and 18,624 dead latents. The evaluations of the loss with the SAE spliced in ran out of memory on the 6~GB GPU and were skipped.
+  }
+\end{frame}
+
 
 \Section{Plan}
 
 \begin{frame}{Experimental Plan}
   \begin{itemize}
     \item We compare our sparse step with the five baselines on all four models, with the same batch size, optimiser and learning rate.
-    \item Ablations compare accumulation strategies for \kernel{scatter\_add}, Triton against CUDA, and the fused encoder against a separate GEMM and \texttt{torch.topk}.
+    \item Ablations would compare different strategies to compute tokK, Triton against CUDA, and the fused encoder against a separate GEMM and \texttt{torch.topk}.
     \item Each kernel must match a 64-bit reference within the 32-bit rounding bound, and each gradient of a sparse step must match the dense \texttt{sae\_lens} step.
     \item We train SAEs on all four models and compare their quality with dense training.
   \end{itemize}
@@ -301,54 +399,25 @@
   }
 \end{frame}
 
-\begin{frame}{Timeline and GPU Plan}
-  \centering
-  \begin{tikzpicture}[font=\footnotesize, x=1.9cm]
-    \draw[oc-gray-5] (5, 0) -- (9.6, 0);
-    \foreach \w in {5, ..., 9} {
-      \draw[oc-gray-5] (\w, -0.08) -- (\w, 0.08);
-      \node[below=2pt, font=\scriptsize] at (\w, 0) {week \w};
-    }
-    \fill[oc-gray-8] (5, 0) circle (2pt) node[above=3pt, font=\scriptsize] {Eval 1};
-    \fill[oc-gray-8] (7, 0) circle (2pt) node[above=3pt, font=\scriptsize] {Eval 2};
-    \fill[oc-gray-8] (9.5, 0) circle (2pt) node[above=3pt, font=\scriptsize] {Final};
-    \node[kernel, minimum height=1.8em, text width=3.4cm] at (6.5, 1.0) {kernels and tests};
-    \node[kernel, minimum height=1.8em, text width=3.4cm] at (8.5, 1.0) {training and evaluation};
-  \end{tikzpicture}
-
-  \vspace{1em}
-  \raggedright
-  \begin{itemize}
-    \item Until Evaluation 2, we work on the kernels and their tests.
-    \item After Evaluation 2, we train SAEs and run the comparisons.
-    \item The weekly GPU slots go to measurements.
+\begin{frame}{Timeline, GPU Plan and Summary}
+  \textbf{Timeline and GPU plan}
+  \begin{itemize}\footnotesize
+    \item Until Evaluation 2, we work on the next kernel optimizations and the attempts to fuse different stages of the pipeline starting with the cuBLAS GEMM and topK removing the first sparse dot.
+    \item After Evaluation 2, we train SAEs, work on ablations, setup up some adverserial cases and run the comparisons.
+    \item We plan to use the weekly GPU slots to scale our runs to bigger language models and measuring in more powerful hardware.
     \item Our code lives in \texttt{source/}, and external code lives unchanged in \texttt{baseline/vendor/}.
+  \end{itemize}
+
+  \vspace{0.4em}
+  \textbf{Summary}
+  \begin{itemize}\footnotesize
+    \item Our CUDA step is 2.35 to 2.62 times faster than the dense step on four models, against an ideal near 6.
+    \item In training on cached activations, it is 1.14 times faster than the OpenAI kernels and uses 12\% less energy per step.
   \end{itemize}
 
   \note{
     Weeks 6 and 7 cover the kernels and their tests, and weeks 8 and 9 cover training and evaluation. Week 9 ends with the report and the presentation.
-  }
-\end{frame}
-
-\begin{frame}{Summary}
-  \begin{columns}[T]
-    \begin{column}{0.48\textwidth}
-      \centering
-      \includegraphics[width=\linewidth]{slide_speedup}
-    \end{column}
-    \begin{column}{0.5\textwidth}
-      \small
-      \begin{itemize}
-        \item We speed up top-$k$ SAE training by working on the $k$ selected latents.
-        \item We compare against the dense, OpenAI, \texttt{sparsify} and gather steps on four models.
-        \item Our CUDA step is 2.35 to 2.62 times faster than dense, against an ideal near 6.
-        \item Profiler stages, traces and ablations show where each gain comes from.
-      \end{itemize}
-    \end{column}
-  \end{columns}
-
-  \note{
-    The plot shows how many times faster than the dense step our Triton and CUDA steps are, without dead latents, on the RTX 4090. The black line over each group is the ideal speedup $6 / (1 + 5k/n)$. With 30\% dead latents, the CUDA step is 1.52 to 2.13 times faster than the dense step, and the \texttt{sparsify} step 2.19 to 2.76 times, because its AuxK loss skips the encoder half of the gradient.
+    The speedup over dense is for our CUDA step without dead latents, on the RTX 4090. With 30\% dead latents, the CUDA step is 1.52 to 2.13 times faster than the dense step, and the \texttt{sparsify} step 2.19 to 2.76 times, because its AuxK loss skips the encoder half of the gradient. The training comparison with the OpenAI kernels is from the results slide, on the RTX 3060 Laptop GPU.
     The proposal fixes the targets in advance: a step at least $3\times$ faster than the compiled baseline on Qwen3 0.6B and $2.5\times$ on Qwen3 1.7B, and an SAE that matches a densely trained one to within 0.01 variance explained at an equal token budget. The compiled step runs at most 8\% faster than the dense step where it was measured, so the targets are checked against the dense step here. Our CUDA step is 2.53 times faster than dense on Qwen3 0.6B, short of the $3\times$ target, and 2.54 times faster on Qwen3 1.7B, which meets the $2.5\times$ target against dense but would fall to about 2.36 against a compiled step 8\% faster than dense.
   }
 \end{frame}
