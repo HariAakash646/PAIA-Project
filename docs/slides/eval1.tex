@@ -129,7 +129,7 @@
 
 \begin{frame}{Proposed Approach}
   \begin{itemize}
-    \item Our sparse step runs the five shrinkable products on three kernels, each written in Triton and in CUDA.
+    \item Our sparse step runs the five shrinkable products on three kernels, each written in CUDA and compared against the OpenAI Triton implementation.
     \begin{itemize}
       \item \kernel{sparse\_dot} takes the dot product of a token's row with each of its selected weight rows.
       \item \kernel{sparse\_decode} sums the selected weight rows of a token, each scaled by its value.
@@ -200,6 +200,9 @@
     \draw[->] (a1) -- (wd);
     \draw[->] (r.south) |- (a2.west);
     \draw[->] (a2) -- (we);
+    \node[tt] (bd) at (14.2, 0) {$\partial b_\mathrm{dec}$};
+    \draw[->] (gx) -- node[above, font=\tiny] {$-\sum_t$} (bd);
+    \node[below=0.1 of bd, font=\tiny] {$+ \sum_t \partial\hat{x}$};
   \end{tikzpicture}}
 
   \note{
@@ -207,6 +210,75 @@
     In the forward pass, the encoder product is a cuBLAS GEMM called from PyTorch, and \texttt{torch.topk} picks the $k$ indices from the dense result. The planned fused encoder does both in one kernel, so the dense latent values never reach memory and only $k$ indices per token come out. How the thread blocks, which each hold a slice of a row, agree on the top $k$ is still to be designed.
     Until the fused encoder exists, the step computes all $n$ latent values densely without gradients, picks the indices with \texttt{torch.topk}, and recomputes the $k$ selected values from $x$ with \kernel{sparse\_dot} so that gradient can flow through them. It also writes a dense copy of the selected latents, which \texttt{sae\_lens} reads to count active and dead latents, and removing that copy is still to be planned.
     In the backward pass, \kernel{sparse\_dot} takes the gradient of the reconstruction and computes the gradient of each selected value from the decoder rows. The ReLU mask zeroes the entries whose value was not positive, which gives $h$. \kernel{sparse\_decode} then computes the input gradient from the encoder rows. \kernel{scatter\_add} computes the decoder weight gradient from the reconstruction gradient and the values, and the encoder weight gradient from $h$ and $x$. The encoder bias gradient uses PyTorch's \texttt{index\_add\_}. The Triton \kernel{scatter\_add} uses atomic additions. The CUDA \kernel{scatter\_add} sorts the selections by latent with CUB and then sums each latent's selections without atomic additions.
+  }
+\end{frame}
+
+\begin{frame}{AuxK: Reviving Dead Latents}
+  \centering
+  \tikzset{
+    done/.style={kernel, text width=, minimum width=6.4em, minimum height=2.2em},
+    pt/.style={draw=oc-gray-6, fill=oc-gray-0, align=center, text width=, minimum width=3.6em, minimum height=2.2em},
+    t/.style={tensor, text width=, minimum width=3.4em, minimum height=2.2em},
+    lbl/.style={font=\scriptsize\itshape, anchor=west},
+  }
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[>={Stealth[length=4pt]}, font=\scriptsize]
+    \node[lbl] at (-0.4, 1.0) {forward pass};
+    \node[t] (h) at (0.3, 0) {pre-act.\\ $B \times n$};
+    \node[pt] (m) at (2.6, 0) {dead mask,\\ \texttt{torch.topk}};
+    \node[done] (sd) at (5.7, 0) {\kernel{sparse\_dot}};
+    \node[t] (va) at (8.9, 0) {$v_\mathrm{aux}$, $B \times k_\mathrm{aux}$};
+    \node[done] (dc) at (12.0, 0) {\kernel{sparse\_decode}};
+    \node[t] (e) at (14.2, 0) {$e$};
+    \node[t] (x) at (5.7, -1.35) {$x$};
+    \node[t] (r) at (9.6, -1.35) {$r = x - \hat{x}$};
+    \node[pt] (l) at (12.0, -1.35) {$\lVert e - r \rVert^2$};
+    \draw[->] (h) -- (m);
+    \draw[->] (m) -- node[above, font=\tiny] {indices} (sd);
+    \draw[->] (x) -- (sd);
+    \draw[->] (sd) -- node[above, font=\tiny] {no ReLU} (va);
+    \draw[->] (va) -- (dc);
+    \draw[->] (dc) -- (e);
+    \draw[->] (e) |- (l);
+    \draw[->] (r) -- node[above, font=\tiny] {detached} (l);
+    \node[below=0.1 of h, font=\tiny\itshape] {from the main GEMM};
+  \end{tikzpicture}}
+
+  \vspace{0.4em}
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[>={Stealth[length=4pt]}, font=\scriptsize]
+    \node[lbl] at (-0.4, 1.1) {backward pass};
+    \node[t] (g) at (0.3, 0) {$\partial e$};
+    \node[done] (s1) at (2.75, 0) {\kernel{sparse\_dot}};
+    \node[t] (gv) at (5.2, 0) {$\partial v_\mathrm{aux}$};
+    \node[done] (s2) at (7.65, 0) {\kernel{sparse\_decode}};
+    \node[t] (gx) at (10.1, 0) {$\partial x$};
+    \node[t] (bd) at (12.35, 0) {$\partial b_\mathrm{dec}$};
+    \foreach \a/\b in {g/s1, s1/gv, gv/s2, s2/gx} \draw[->] (\a) -- (\b);
+    \draw[->] (gx) -- node[above, font=\tiny] {$-\sum_t$} (bd);
+    \node[done] (a1) at (2.75, -1.45) {\kernel{scatter\_add}};
+    \node[t] (wd) at (5.2, -1.45) {$\partial W_\mathrm{dec}$};
+    \node[done] (a2) at (7.65, -1.45) {\kernel{scatter\_add}};
+    \node[t] (we) at (10.1, -1.45) {$\partial W_\mathrm{enc}$};
+    \draw[->] (g.south) |- (a1.west);
+    \draw[->] (a1) -- (wd);
+    \draw[->] (gv.south) -- ++(0, -0.32) -| (6.35, -1.45) -- (a2.west);
+    \draw[->] (a2) -- (we);
+    \node[lbl, anchor=east] at (14.6, -1.45) {added to the main step's gradients};
+  \end{tikzpicture}}
+
+  \vspace{0.5em}
+  \raggedright
+  \begin{itemize}\small
+    \item A latent is dead when it has not fired for \texttt{dead\_feature\_window} steps. AuxK rebuilds the residual $r$ of the main step from the $k_\mathrm{aux} = \min(d/2, \text{dead})$ dead latents with the largest pre-activations, and adds $\alpha \min(\text{dead} / (d/2), 1) \lVert e - r \rVert^2$ to the loss.
+    \item The three kernels run again, on 320 selections at $d = 640$ against $k = 64$.
+  \end{itemize}
+
+  \note{
+    Gao \etal{} (Appendix A.2 and B.1) introduced the AuxK loss. sae\_lens marks a latent dead when it has not fired for \texttt{dead\_feature\_window} steps, and our step computes the loss the same way as \texttt{TopKTrainingSAE.calculate\_topk\_aux\_loss}.
+    In the forward pass, AuxK needs no new GEMM. It reuses the dense pre-activations of the main step, sets the live latents to $-\infty$, and lets \texttt{torch.topk} pick $k_\mathrm{aux}$ of the dead ones. \kernel{sparse\_dot} recomputes their values with gradient, without a ReLU, so they may be negative. \kernel{sparse\_decode} turns them into the estimate $e$, without $b_\mathrm{dec}$, because $b_\mathrm{dec}$ is already part of the residual. The residual $r = x - \hat{x}$ is detached, so the AuxK loss does not move the live latents through $\hat{x}$. The scale $\min(\text{dead} / (d/2), 1)$ shrinks the loss when few latents are dead.
+    In the backward pass, the chain is the main one without the ReLU mask. \kernel{sparse\_dot} computes $\partial v_\mathrm{aux}$ from the decoder rows and \kernel{sparse\_decode} computes $\partial x$ from the encoder rows. \kernel{scatter\_add} computes the two weight gradients, and \texttt{index\_add\_} computes the encoder bias gradient. All of them add into the gradients of the main step. $b_\mathrm{dec}$ gets only $-\sum_t \partial x_t$ from AuxK, because $e$ does not contain it.
+    The benchmarks mark 30\% of the latents dead so that AuxK runs. With $k_\mathrm{aux} = d/2$, the kernels see five times more selections than in the main step at $d = 640$, and 1024 selections at $d = 2048$, which is above the 512 at which the OpenAI \kernel{sparse\_dot} falls back to a dense product.
   }
 \end{frame}
 
