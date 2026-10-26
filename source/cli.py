@@ -86,6 +86,16 @@ def main(arguments: list[str] | None = None) -> None:
     counters.add_argument("--backends", nargs="+", default=list(BACKEND_NAMES), choices=BACKEND_NAMES)
     counters.add_argument("--shapes", nargs="+", default=["dev", "auxk"], help=SHAPES_HELP)
     counters.add_argument("--index-dtype", default="int64", choices=["int32", "int64"])
+    counters.add_argument(
+        "--step", action="store_true", help="read the counters of every kernel of one training step instead"
+    )
+    counters.add_argument(
+        "--implementations",
+        nargs="+",
+        default=["dense", "sparsify", "openai", "triton", "cuda"],
+        choices=IMPLEMENTATIONS,
+        help="the training steps that --step reads",
+    )
     add_data_argument(counters)
     add_output_arguments(counters)
     counters.set_defaults(command=run_counters)
@@ -269,8 +279,16 @@ def run_stages(options: argparse.Namespace) -> None:
 def run_counters(options: argparse.Namespace) -> None:
     import torch
 
-    from source.evaluation.counters import run_counter_benchmark
+    from source.evaluation.counters import run_counter_benchmark, run_step_counter_benchmark
 
+    if options.step:
+        run_step_counter_benchmark(
+            implementations=options.implementations,
+            shapes=resolve_shapes(options.shapes),
+            results=None if options.no_save else options.results_dir,
+            data=options.data,
+        )
+        return
     run_counter_benchmark(
         backends=options.backends,
         shapes=resolve_shapes(options.shapes),

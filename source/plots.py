@@ -346,6 +346,115 @@ def roofline(run: dict) -> Figure | None:
     return figure
 
 
+def energy_per_tokens(run: dict) -> Figure | None:
+    """
+    Plots the energy that each implementation needs for a billion training tokens, in kWh.
+
+    It is the measured energy of one step on the batch, scaled to 10^9 tokens. It leaves out the
+    activation pipeline, which the training runs measure. It returns None if the run has no energy data.
+    """
+    records = [record for record in run["records"] if record["status"] == "ok" and "energy" in record]
+    if not records:
+        return None
+    implementations = ordered(record["implementation"] for record in records)
+    shapes = unique(record["shape"]["name"] for record in records)
+    fractions = unique(record["dead_fraction"] for record in records)
+
+    def energies(fraction: float) -> dict[tuple[str, str], float]:
+        return {
+            (record["shape"]["name"], record["implementation"]): record["energy"]["median_j"]
+            * 1e9
+            / record["shape"]["batch"]
+            / 3.6e6
+            for record in records
+            if record["dead_fraction"] == fraction
+        }
+
+    height = figure_height(shapes, implementations, energies(fractions[0]))
+    figure, panels = plt.subplots(
+        1, len(fractions), sharex=True, layout="constrained", figsize=(TEXT_WIDTH, height), squeeze=False
+    )
+    for axes, fraction in zip(panels[0], fractions, strict=True):
+        horizontal_bars(axes, shapes, implementations, energies(fraction), "{:.2f}")
+        axes.set_title(dead_title(fraction))
+        axes.set_xlabel("energy per $10^9$ tokens (kWh)")
+    largest = max(value for fraction in fractions for value in energies(fraction).values())
+    panels[0][0].set_xlim(0, largest * 1.2)
+    legend(figure, implementations)
+    return figure
+
+
+# The colours of the kernel groups in the step roofline, from the dataviz reference palette in order.
+GROUP_COLORS = {
+    "matrix products": "#2a78d6",
+    "top-k selection": "#eb6834",
+    "elementwise and other": "#e87ba4",
+    "optimizer": "#4a3aa7",
+    "sparse kernels": "#eda100",
+}
+
+
+def step_roofline(run: dict, implementation: str = "dense") -> Figure | None:
+    """
+    Places each group of kernels of one training step on the roofline of its GPU.
+
+    A group's operational intensity is its FP32 operations divided by its DRAM traffic, and its rate is
+    its FP32 operations divided by its kernel time, both summed over the group's kernels. The run must
+    hold one shape. It returns None if the peak rate of the GPU is not known.
+    """
+    peak_flops = PEAK_FLOPS.get(run["environment"]["gpu"])
+    records = [
+        record
+        for record in run["records"]
+        if record["status"] == "ok" and record["implementation"] == implementation
+    ]
+    if peak_flops is None or len(records) != 1:
+        return None
+    record = records[0]
+    bandwidth = run["environment"]["peak_bandwidth_gbs"] * 1e9
+    totals: dict[str, list[float]] = {}
+    for kernel in record["kernels"]:
+        total = totals.setdefault(kernel["group"], [0.0, 0.0, 0.0])
+        total[0] += kernel["operations"]
+        total[1] += kernel["dram_bytes"]
+        total[2] += kernel["duration"]
+
+    figure, axes = plt.subplots(layout="constrained", figsize=(TEXT_WIDTH, TEXT_WIDTH * 0.8))
+    intensities = []
+    for group, (operations, traffic, duration) in totals.items():
+        if operations == 0 or traffic == 0:
+            continue
+        intensity, rate = operations / traffic, operations / duration
+        intensities.append(intensity)
+        share = 100 * duration / sum(total[2] for total in totals.values())
+        axes.plot(
+            intensity,
+            rate,
+            "o",
+            color=GROUP_COLORS.get(group, AXIS),
+            markersize=6,
+            markeredgecolor="white",
+            markeredgewidth=0.7,
+            label=f"{group}, {share:.0f}% of time",
+        )
+    ridge = peak_flops / bandwidth
+    low, high = min(intensities) / 3, max(max(intensities) * 3, ridge * 4)
+    axes.plot([low, ridge, high], [low * bandwidth, peak_flops, peak_flops], color=INK, linewidth=1.0)
+    axes.text(ridge, peak_flops * 1.25, f"{peak_flops / 1e12:.1f} TFLOP/s", ha="center", fontsize=7, color=INK)
+    axes.text(ridge / 20, ridge / 20 * bandwidth * 2.2, f"{bandwidth / 1e9:.0f} GB/s", ha="center", fontsize=7, color=INK)
+    axes.set_xscale("log")
+    axes.set_yscale("log")
+    axes.set_xlim(low, high)
+    axes.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value / 1e12:g}"))
+    axes.xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
+    axes.set_xlabel("FLOP per DRAM byte")
+    axes.set_ylabel("TFLOP/s")
+    axes.set_title(f"{record['shape']['name']}, {NAMES.get(implementation, implementation)} step")
+    axes.grid(axis="x", visible=True)
+    figure.legend(ncols=1, loc="outside upper left", handlelength=1.0)
+    return figure
+
+
 def step_time(run: dict) -> Figure:
     """Plots the median time of one training step for each implementation, with one panel per dead fraction."""
     records = [record for record in run["records"] if record["status"] == "ok"]
@@ -364,12 +473,14 @@ def step_time(run: dict) -> Figure:
     figure, panels = plt.subplots(
         1, len(fractions), sharex=True, layout="constrained", figsize=(TEXT_WIDTH, height), squeeze=False
     )
+    batch = records[0]["shape"]["batch"]
     for axes, fraction in zip(panels[0], fractions, strict=True):
-        horizontal_bars(axes, shapes, implementations, times(fraction), "{:.1f}")
+        # The bar's length is its time, and its label is its throughput, the batch divided by the time.
+        horizontal_bars(axes, shapes, implementations, times(fraction), lambda ms: f"{batch / ms:.0f}k tokens/s")
         axes.set_title(dead_title(fraction))
-        axes.set_xlabel("step time on 4096 tokens (ms)")
+        axes.set_xlabel(f"step time on {batch} tokens (ms)")
     largest = max(record["timing"]["median_ms"] for record in records)
-    panels[0][0].set_xlim(0, largest * 1.18)
+    panels[0][0].set_xlim(0, largest * 1.45)
     legend(figure, implementations)
     return figure
 
@@ -479,7 +590,10 @@ def stage_breakdown(run: dict) -> Figure:
             if record["dead_fraction"] == fraction
         }
 
-    height = len(fractions) * (len(implementations) * ROW_HEIGHT * 1.5 + 0.35) + 0.45
+    # Each legend row takes about 0.16 inches above the panels.
+    columns = LEGEND_COLUMNS or 4
+    legend_rows = -(-len(STAGES) // columns)
+    height = len(fractions) * (len(implementations) * ROW_HEIGHT * 1.5 + 0.35) + 0.3 + 0.16 * legend_rows
     figure, panels = plt.subplots(
         len(fractions), 1, sharex=True, layout="constrained", figsize=(TEXT_WIDTH, height), squeeze=False
     )
@@ -510,7 +624,7 @@ def stage_breakdown(run: dict) -> Figure:
     largest = max(sum(parts) for fraction in fractions for parts in times(fraction).values())
     panels[0, 0].set_xlim(0, largest * 1.12)
     handles = [plt.Rectangle((0, 0), 1, 1, color=color, label=stage) for stage, color, _ in STAGES]
-    figure.legend(handles=handles, ncols=4, loc="outside upper left", handlelength=1.4)
+    figure.legend(handles=handles, ncols=columns, loc="outside upper left", handlelength=1.4)
     return figure
 
 
@@ -535,22 +649,32 @@ def slide_run(run: dict, implementations: tuple[str, ...], fractions: tuple[floa
     return run
 
 
+def slide_stage_run(run: dict) -> dict:
+    """Returns a copy of a stage run with only the records without dead latents."""
+    run = copy.deepcopy(run)
+    run["records"] = [record for record in run["records"] if record["dead_fraction"] == 0]
+    return run
+
+
 def plot_slides(directory: Path, results: Path) -> list[Path]:
     """
     Draws the slide figures from the newest step, stage and counter results into `directory`.
 
     The baseline results slide holds the step time of the four baselines and the roofline side by
-    side, so both are half as wide as the slide. The roofline uses the proposal shapes if the counters
-    have them. Otherwise it uses every shape and leaves out CUDA. The stage breakdown shows Qwen3 0.6B only. It leaves out the
-    gather step, whose 186 ms with dead latents would compress every other bar. The summary slide holds
-    the speedup of every implementation without dead latents, beside its text.
+    side, so both are half as wide as the slide. The roofline shows the kernel groups of the dense step
+    on Qwen3 0.6B if the step counters exist. Otherwise it shows sparse_decode on the proposal shapes if
+    the counters have them, and on every shape without CUDA if they do not. The stage breakdown of
+    Qwen3 0.6B without dead latents and the energy per billion tokens share the next slide. The stage
+    breakdown leaves out the gather step. The summary slide holds the speedup of every implementation
+    without dead latents, beside its text.
     """
     global TEXT_WIDTH, ROW_HEIGHT, NAMES, LEGEND_COLUMNS
     apply_style()
     directory.mkdir(parents=True, exist_ok=True)
     saved = TEXT_WIDTH, ROW_HEIGHT, NAMES, LEGEND_COLUMNS
     NAMES, ROW_HEIGHT = SLIDE_NAMES, SLIDE_ROW_HEIGHT
-    baselines = ("dense", "sparsify", "torch", "openai")
+    # The compiled step is a baseline too, and its bars appear once a step run has measured it.
+    baselines = ("dense", "compiled", "sparsify", "torch", "openai")
     written = []
 
     def save(name: str, width: float, columns: int, draw) -> None:
@@ -577,8 +701,18 @@ def plot_slides(directory: Path, results: Path) -> list[Path]:
             # CUDA points of such a run do not describe the current kernels.
             counters["records"] = [record for record in counters["records"] if record["backend"] != "cuda"]
         save("slide_step_time", SLIDE_WIDTH / 2, 2, lambda: step_time(slide_run(step, baselines, (0.0,))))
-        save("slide_roofline", SLIDE_WIDTH / 2, 2, lambda: roofline(counters))
-        save("slide_stages", SLIDE_WIDTH, 4, lambda: stage_breakdown(stages))
+        # The roofline of the dense step's kernel groups needs the step counters. Without them the
+        # slide shows the roofline of sparse_decode.
+        if any((results / "step_counters").glob("*.json")):
+            step_counters = slide_run(load_run(latest_run(results, "step_counters")), ORDER)
+            step_counters["records"] = [
+                record for record in step_counters["records"] if record["shape"]["name"] == "Qwen3 0.6B"
+            ]
+            save("slide_roofline", SLIDE_WIDTH / 2, 1, lambda: step_roofline(step_counters))
+        else:
+            save("slide_roofline", SLIDE_WIDTH / 2, 2, lambda: roofline(counters))
+        save("slide_stages", SLIDE_WIDTH / 2, 2, lambda: stage_breakdown(slide_stage_run(stages)))
+        save("slide_energy", SLIDE_WIDTH / 2, 2, lambda: energy_per_tokens(slide_run(step, baselines, (0.0,))))
         save("slide_step_speedup", SLIDE_WIDTH / 2, 2, lambda: step_speedup(slide_run(step, ORDER, (0.0,))))
     finally:
         TEXT_WIDTH, ROW_HEIGHT, NAMES, LEGEND_COLUMNS = saved
@@ -649,12 +783,13 @@ def figure_height(groups, series, values) -> float:
     return rows * ROW_HEIGHT + 0.65
 
 
-def horizontal_bars(axes, groups, series, values: dict[tuple[str, str], float], label: str) -> dict:
+def horizontal_bars(axes, groups, series, values: dict[tuple[str, str], float], label) -> dict:
     """
     Draws one thin horizontal bar for each (group, series) pair in `values`.
 
     The group's name sits above its bars at the left edge, and each bar ends in its value, formatted
-    with `label`. The function returns the row of each bar, so callers can draw marks on the bars.
+    with `label`, which is a format string or a function of the value. The function returns the row of
+    each bar, so callers can draw marks on the bars.
     """
     rows, labels, total = bar_rows(groups, series, values)
     for name in series:
@@ -668,7 +803,7 @@ def horizontal_bars(axes, groups, series, values: dict[tuple[str, str], float], 
             color=COLORS[name],
             label=name,
         )
-        texts = [label.format(values[key]) for key in keys]
+        texts = [label(values[key]) if callable(label) else label.format(values[key]) for key in keys]
         axes.bar_label(bars, texts, padding=2.5, fontsize=6.8, color=SECONDARY_INK)
     # The group names are placed in axes coordinates across and in rows down.
     transform = blended_transform_factory(axes.transAxes, axes.transData)
