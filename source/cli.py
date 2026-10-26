@@ -329,10 +329,12 @@ def run_train(options: argparse.Namespace) -> None:
 
 
 def run_plot(options: argparse.Namespace) -> None:
-    from source.plots import latest_runs, plot_run, plot_slides
+    from source.plots import latest_runs, plot_run
 
     if options.slides:
-        for path in plot_slides(options.out, options.results_dir):
+        from source.slides import draw
+
+        for path in draw(options.out, options.results_dir):
             print(f"wrote {path}")
         return
     runs = options.runs or latest_runs(options.results_dir)
