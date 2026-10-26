@@ -101,12 +101,10 @@
 
 \begin{frame}{Baseline Results}
   \centering
-  \includegraphics[height=0.7\textheight]{slide_step_speedup}
-
-  \raggedright\small
-  Each bar is the dense step time divided by the step time of one implementation, on 4096 tokens. The black line is the ideal speedup $6 / (1 + 5k/n)$.
+  \includegraphics[height=0.86\textheight]{slide_step_speedup}
 
   \note{
+    Each bar is the dense step time divided by the step time of one implementation, on 4096 tokens. The black line is the ideal speedup $6 / (1 + 5k/n)$.
     The step times come from the step benchmark on the four model shapes. The Triton and CUDA bars are our own sparse step on the two backends. The \texttt{torchsparse} option of \texttt{sae\_lens} fails in the backward pass on every shape, because PyTorch has no sparse CUDA kernel for \texttt{view}.
     Without dead latents, the step times in ms on Gemma 3 270M, Qwen3 0.6B, Gemma 3 1B and Qwen3 1.7B are 26.3, 54.8, 69.8 and 95.8 for dense; 11.0, 21.4, 25.9 and 42.9 for \texttt{sparsify}; 12.1, 22.8, 29.0 and 41.2 for OpenAI; 15.7, 31.5, 37.8 and 79.2 for gather; 11.4, 22.5, 28.0 and 41.9 for Triton; and 11.2, 21.6, 26.7 and 37.8 for CUDA\@. The throughput is 4096 tokens divided by the step time, so the dense step trains 156,000 tokens per second on Gemma 3 270M and the CUDA step 366,000.
     With 30\% dead latents, the AuxK loss runs as well. The CUDA step is then 1.52 to 2.13 times faster than the dense step, and the \texttt{sparsify} step 2.19 to 2.76 times. The \texttt{sparsify} step skips the encoder half of the AuxK gradient, so it does less work than the other steps. The gather step is slower than the dense step on the three smaller models and runs out of memory on Qwen3 1.7B.
@@ -115,15 +113,10 @@
 
 \begin{frame}{Profiler Analysis}
   \centering
-  \includegraphics[height=0.53\textheight]{slide_stages}
-
-  \raggedright\small
-  \begin{itemize}
-    \item The five products that sparsity shrinks take 46\% of the dense step. In the CUDA step, the encoder product and the top-$k$ take 37\%.
-    \item The GPU idles for 9.4\% of the CUDA step and 2.0\% of the dense step.
-  \end{itemize}
+  \includegraphics[width=\linewidth]{slide_stages}
 
   \note{
+    The five products that sparsity shrinks take 46\% of the dense step. In the CUDA step, the encoder product and the top-$k$ take 37\%, and the sparse kernels 6\%. The GPU idles for 9.4\% of the CUDA step and 2.0\% of the dense step.
     The split comes from the PyTorch profiler, which assigns every kernel of the step to a stage. On Qwen3 0.6B without dead latents, the dense step takes 53.9~ms of kernel time. Of that, the five products after the encoder take 24.7~ms, the elementwise kernels 15.2~ms, the optimizer and the gradient clipping 6.3~ms, the encoder product 4.7~ms and the top-$k$ selection 3.1~ms. The CUDA step takes 21.2~ms, of which the sparse kernels take 1.3~ms. With 30\% dead latents, the sparse kernels of the Triton step take 22.8~ms and those of the CUDA step 12.7~ms.
     The idle fractions come from Nsight Systems traces of 10 steps on Qwen3 0.6B. The dense step launches 122 kernels per step and the CUDA step 164. With 30\% dead latents, the Triton \kernel{scatter\_add} is the largest kernel of the Triton step on all four models.
     Nsight Compute on the development shape with $n = 16{,}384$ and $k = 32$ shows that the Triton \kernel{sparse\_decode} hits the L2 cache on 88\% of its reads. The kernel reads 44~MB from DRAM, although it requests 348~MB of weight rows. The counters of the four model shapes are still to be read. Nsight Compute needs a permission that the ADA cluster does not grant, so the counters come from the RTX 4090.
