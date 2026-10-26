@@ -324,7 +324,7 @@
     \item Instead, a stable radix sort on only the $\lceil \log_2 n \rceil$ bits a latent can use groups the $Bk$ selections by latent.
     \item A binary search finds where each latent's run starts, and one block row then sums that run into its output row.
     \item The block stages the run's tokens and values in shared memory, and neighbouring threads read neighbouring columns, so loads are coalesced.
-    \item Every output is written once, with no atomics and no zeroing, so the result is deterministic.
+    \item Every output is written once, so no atomics are needed.
   \end{itemize}
 
   \note{
