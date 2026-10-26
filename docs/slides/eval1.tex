@@ -84,7 +84,7 @@
 
   \note{
     The dense step is the top-$k$ SAE of \texttt{sae\_lens}. The OpenAI step runs the Triton kernels of Gao \etal{} inside our sparse step. The \texttt{sparsify} step is the training step of EleutherAI's \texttt{sparsify}. The gather step does the sparse arithmetic in plain PyTorch. The software is PyTorch 2.14.1, Triton 3.8.0 and \texttt{sae\_lens} 6.54.5.
-    The compiled step runs \texttt{torch.compile} in the max-autotune mode with CUDA graphs. The OpenAI kernels replace our own kernels inside the same sparse step, so that comparison isolates the kernels. The gather step gathers the selected weight rows into a $B \times k \times d$ tensor, so it shows the gain from the sparse arithmetic without custom kernels.
+    The compiled step runs \texttt{torch.compile} in the max-autotune mode with CUDA graphs. The OpenAI kernels replace our own kernels inside the same sparse step, so that comparison isolates the kernels. The gather step gathers the selected weight rows into a $B \times k \times d$ tensor, so it shows the gain from the sparse arithmetic without custom kernels. The step benchmark on the RTX 4090 did not time the compiled step, so every speedup in these slides is against the dense step. Where the compiled step was measured, it ran at most 8\% faster than the dense step. Nsight Systems put its GPU time at 24.8~ms against 25.5~ms on Gemma 3 270M and 51.2~ms against 54.2~ms on Qwen3 0.6B, and in training it took 39.9~ms against 43.0~ms per step on Gemma 3 270M.
     The four shapes are $d = 640$, $n = 20{,}480$, $k = 32$; $d = 1024$, $n = 32{,}768$, $k = 32$; $d = 1152$, $n = 36{,}864$, $k = 32$; and $d = 2048$, $n = 32{,}768$, $k = 64$, each with a batch of 4096 tokens.
     The activations are random, so the base model does not run during a measurement. Each step time is the median of 10 timed steps after 3 warm-up steps.
     The RTX 4090 has compute capability 8.9 and a peak DRAM bandwidth of 1008 GB/s, and it ran driver 535.261.03. The CUDA kernels compile with nvcc 12.8 and the flags -O3 and -lineinfo.
@@ -276,7 +276,7 @@
 
   \note{
     The plot shows how many times faster than the dense step our Triton and CUDA steps are, without dead latents, on the RTX 4090. The black line over each group is the ideal speedup $6 / (1 + 5k/n)$. With 30\% dead latents, the CUDA step is 1.52 to 2.13 times faster than the dense step, and the \texttt{sparsify} step 2.19 to 2.76 times, because its AuxK loss skips the encoder half of the gradient.
-    The proposal fixes the targets in advance: a step at least $3\times$ faster than the compiled baseline on Qwen3 0.6B and $2.5\times$ on Qwen3 1.7B, and an SAE that matches a densely trained one to within 0.01 variance explained at an equal token budget.
+    The proposal fixes the targets in advance: a step at least $3\times$ faster than the compiled baseline on Qwen3 0.6B and $2.5\times$ on Qwen3 1.7B, and an SAE that matches a densely trained one to within 0.01 variance explained at an equal token budget. The compiled step runs at most 8\% faster than the dense step where it was measured, so the targets are checked against the dense step here. Our CUDA step is 2.53 times faster than dense on Qwen3 0.6B, short of the $3\times$ target, and 2.54 times faster on Qwen3 1.7B, which meets the $2.5\times$ target against dense but would fall to about 2.36 against a compiled step 8\% faster than dense.
   }
 \end{frame}
 
