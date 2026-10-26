@@ -11,6 +11,7 @@ counters  reads the DRAM traffic, L2 hit rate and occupancy of the kernels with 
 cache     saves the base model's activations for training
 train     trains an SAE end to end with sae_lens (E4)
 plot      draws the report figures from benchmark results
+summary   compares the speed and the quality of the finished training runs
 """
 
 import argparse
@@ -131,6 +132,10 @@ def main(arguments: list[str] | None = None) -> None:
     plot.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     plot.add_argument("--out", type=Path, default=FIGURES_DIR)
     plot.set_defaults(command=run_plot)
+
+    summary = commands.add_parser("summary", help="compare the speed and quality of the training runs")
+    summary.add_argument("--results-dir", type=Path, default=RESULTS_DIR / "train")
+    summary.set_defaults(command=run_summary)
 
     options = parser.parse_args(arguments)
     options.command(options)
@@ -287,6 +292,12 @@ def run_plot(options: argparse.Namespace) -> None:
     for run in runs:
         for path in plot_run(run, options.out):
             print(f"wrote {path}")
+
+
+def run_summary(options: argparse.Namespace) -> None:
+    from source.evaluation.summary import print_summary
+
+    print_summary(options.results_dir)
 
 
 if __name__ == "__main__":
