@@ -57,6 +57,7 @@ METRICS = {
 }
 
 # Nsight Compute can print a value in any of these units. Each one maps to bytes, seconds or percent.
+# Older versions write times as "nsecond", and Nsight Compute 2025.1 writes them as "ns".
 UNITS = {
     "byte": 1.0,
     "Kbyte": 1e3,
@@ -66,6 +67,10 @@ UNITS = {
     "usecond": 1e-6,
     "msecond": 1e-3,
     "second": 1.0,
+    "ns": 1e-9,
+    "us": 1e-6,
+    "ms": 1e-3,
+    "s": 1.0,
     "%": 1.0,
 }
 
