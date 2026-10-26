@@ -136,6 +136,9 @@ def main(arguments: list[str] | None = None) -> None:
     )
     plot.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     plot.add_argument("--out", type=Path, default=FIGURES_DIR)
+    plot.add_argument(
+        "--slides", action="store_true", help="draw the slide figures from the newest step and stage results"
+    )
     plot.set_defaults(command=run_plot)
 
     summary = commands.add_parser("summary", help="compare the speed and quality of the training runs")
@@ -308,8 +311,12 @@ def run_train(options: argparse.Namespace) -> None:
 
 
 def run_plot(options: argparse.Namespace) -> None:
-    from source.plots import latest_runs, plot_run
+    from source.plots import latest_runs, plot_run, plot_slides
 
+    if options.slides:
+        for path in plot_slides(options.out, options.results_dir):
+            print(f"wrote {path}")
+        return
     runs = options.runs or latest_runs(options.results_dir)
     for run in runs:
         for path in plot_run(run, options.out):

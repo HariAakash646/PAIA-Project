@@ -8,8 +8,12 @@ each one a caption. The output is PDF with the font embedded, and Typst includes
 
 Bar charts use thin horizontal bars. The bars of one shape sit together under the shape's name, and
 each bar ends in its value, so a value can be read without the axis.
+
+`plot_slides` draws the step speedup and the stage breakdown again for the slides. It keeps the four
+proposal shapes, names each by its base model, and sizes the figures to fit a 4:3 beamer slide.
 """
 
+import copy
 import json
 import warnings
 from collections.abc import Callable
@@ -21,6 +25,8 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 from matplotlib.transforms import blended_transform_factory
+
+from source.configs import PROPOSAL_CONFIGS
 
 FONT = "C059"
 TEXT_WIDTH = (21.0 - 2 * 1.9) / 2.54  # The text width in inches.
@@ -49,6 +55,12 @@ MARKERS = {
     "triton": "^",
     "cuda": "D",
 }
+# The names that figures show for implementations. The report's figures use the names in the code, and
+# plot_slides replaces some with the names the slides use.
+NAMES: dict[str, str] = {}
+SLIDE_NAMES = {"torch": "gather", "openai": "OpenAI", "triton": "Triton (ours)", "cuda": "CUDA (ours)"}
+# The most entries in one legend row. None puts every entry in one row.
+LEGEND_COLUMNS: int | None = None
 INK = "#2b2a28"
 SECONDARY_INK = "#6b6a66"
 GRID = "#ecebe6"
@@ -58,6 +70,28 @@ AXIS = "#cfcec6"
 ROW_HEIGHT = 0.14
 LABEL_ROWS = 1.2
 GAP_ROWS = 0.5
+
+# A 4:3 beamer slide is 12.8 cm wide and 9.6 cm high. A slide figure is as wide as the slide's text,
+# and its bar rows are thinner, so that the four proposal shapes fit below the frame title.
+SLIDE_WIDTH = 4.6
+SLIDE_ROW_HEIGHT = 0.095
+
+# The stages of the stage breakdown, as (label, colour, stage names in the result file). The colours
+# are the first six categorical slots of the dataviz reference palette, in its order, which pass its
+# validator for adjacent segments. The unattributed kernel time is drawn in the axis grey.
+STAGES = (
+    ("encoder product", "#2a78d6", ("encoder product",)),
+    ("top-k", "#eb6834", ("top-k selection",)),
+    (
+        "five dense products",
+        "#1baf7a",
+        ("decoder product", "latent gradient", "decoder weight gradient", "input gradient", "encoder weight gradient"),
+    ),
+    ("sparse kernels", "#eda100", ("sparse operations",)),
+    ("elementwise", "#e87ba4", ("forward elementwise", "backward elementwise")),
+    ("optimizer", "#4a3aa7", ("gradient clipping", "optimizer")),
+    ("other", AXIS, ("unattributed",)),
+)
 
 
 def apply_style() -> None:
@@ -334,6 +368,112 @@ def step_energy(run: dict) -> Figure | None:
     return figure
 
 
+def stage_breakdown(run: dict) -> Figure:
+    """
+    Plots the GPU kernel time of one training step on one shape, split into stages.
+
+    Each dead fraction has its own panel, with one stacked bar per implementation that ends in the
+    total time. The panels sit one above the other and share the time axis.
+    """
+    records = [record for record in run["records"] if record["status"] == "ok"]
+    shapes = unique(record["shape"]["name"] for record in records)
+    if len(shapes) != 1:
+        raise ValueError(f"the stage breakdown draws one shape, not {len(shapes)}")
+    implementations = ordered(record["implementation"] for record in records)
+    fractions = unique(record["dead_fraction"] for record in records)
+
+    def times(fraction: float) -> dict[str, list[float]]:
+        return {
+            record["implementation"]: [
+                sum(record["stages"].get(name, {"ms": 0.0})["ms"] for name in names) for _, _, names in STAGES
+            ]
+            for record in records
+            if record["dead_fraction"] == fraction
+        }
+
+    height = len(fractions) * (len(implementations) * ROW_HEIGHT * 1.5 + 0.35) + 0.45
+    figure, panels = plt.subplots(
+        len(fractions), 1, sharex=True, layout="constrained", figsize=(TEXT_WIDTH, height), squeeze=False
+    )
+    for axes, fraction in zip(panels[:, 0], fractions, strict=True):
+        parts = times(fraction)
+        names = [name for name in implementations if name in parts]
+        rows = list(range(len(names)))
+        for index, (stage, color, _) in enumerate(STAGES):
+            # A white edge leaves a gap between neighbouring segments.
+            axes.barh(
+                rows,
+                [parts[name][index] for name in names],
+                left=[sum(parts[name][:index]) for name in names],
+                height=0.72,
+                color=color,
+                edgecolor="white",
+                linewidth=0.6,
+            )
+        for row, name in zip(rows, names, strict=True):
+            axes.text(sum(parts[name]), row, f" {sum(parts[name]):.1f}", va="center", fontsize=6.8, color=SECONDARY_INK)
+        axes.set_yticks(rows, [NAMES.get(name, name) for name in names])
+        axes.set_ylim(len(names) - 0.4, -0.6)
+        axes.spines["left"].set_visible(False)
+        axes.grid(axis="y", visible=False)
+        axes.grid(axis="x", visible=True)
+        axes.set_title(f"{shapes[0]}, {dead_title(fraction)}")
+    panels[-1, 0].set_xlabel("GPU kernel time per step (ms)")
+    largest = max(sum(parts) for fraction in fractions for parts in times(fraction).values())
+    panels[0, 0].set_xlim(0, largest * 1.12)
+    handles = [plt.Rectangle((0, 0), 1, 1, color=color, label=stage) for stage, color, _ in STAGES]
+    figure.legend(handles=handles, ncols=4, loc="outside upper left", handlelength=1.4)
+    return figure
+
+
+def slide_run(run: dict, implementations: tuple[str, ...]) -> dict:
+    """
+    Returns a copy of a run with only the proposal shapes and the given implementations.
+
+    Each shape is renamed to its base model, such as "Qwen3 0.6B", which is the name the slides use.
+    """
+    models = {shape.name: shape.base_model for shape in PROPOSAL_CONFIGS}
+    run = copy.deepcopy(run)
+    run["records"] = [
+        record
+        for record in run["records"]
+        if record["shape"]["name"] in models and record["implementation"] in implementations
+    ]
+    for record in run["records"]:
+        record["shape"]["name"] = models[record["shape"]["name"]]
+    return run
+
+
+def plot_slides(directory: Path, results: Path) -> list[Path]:
+    """
+    Draws the slide figures from the newest step and stage results into `directory`.
+
+    The stage breakdown shows Qwen3 0.6B only, so that it leaves room for text on its slide. It leaves
+    out the gather step, whose 186 ms with dead latents would compress every other bar, and which the
+    speedup figure shows.
+    """
+    global TEXT_WIDTH, ROW_HEIGHT, NAMES, LEGEND_COLUMNS
+    apply_style()
+    directory.mkdir(parents=True, exist_ok=True)
+    saved = TEXT_WIDTH, ROW_HEIGHT, NAMES, LEGEND_COLUMNS
+    TEXT_WIDTH, ROW_HEIGHT, NAMES, LEGEND_COLUMNS = SLIDE_WIDTH, SLIDE_ROW_HEIGHT, SLIDE_NAMES, 4
+    try:
+        step = slide_run(load_run(latest_run(results, "step")), ORDER)
+        stages = slide_run(
+            load_run(latest_run(results, "stages")), ("dense", "sparsify", "openai", "triton", "cuda")
+        )
+        stages["records"] = [record for record in stages["records"] if record["shape"]["name"] == "Qwen3 0.6B"]
+        written = []
+        for name, figure in (("slide_step_speedup", step_speedup(step)), ("slide_stages", stage_breakdown(stages))):
+            target = directory / f"{name}.pdf"
+            figure.savefig(target)
+            plt.close(figure)
+            written.append(target)
+    finally:
+        TEXT_WIDTH, ROW_HEIGHT, NAMES, LEGEND_COLUMNS = saved
+    return written
+
+
 def dead_title(fraction: float) -> str:
     """Returns the panel title for a dead fraction."""
     return "no dead latents" if fraction == 0 else f"{fraction:.0%} dead latents, AuxK loss on"
@@ -433,10 +573,11 @@ def horizontal_bars(axes, groups, series, values: dict[tuple[str, str], float], 
 
 def legend(figure: Figure, series, extra: list | None = None) -> None:
     """Places one legend in a row above the whole figure, with a patch per series and any extra lines."""
-    handles = [plt.Rectangle((0, 0), 1, 1, color=COLORS[name], label=name) for name in series]
+    handles = [plt.Rectangle((0, 0), 1, 1, color=COLORS[name], label=NAMES.get(name, name)) for name in series]
     handles += extra or []
     # Constrained layout places an "outside" legend above the axes and keeps the space it needs.
-    figure.legend(handles=handles, ncols=len(handles), loc="outside upper left", handlelength=1.4)
+    columns = len(handles) if LEGEND_COLUMNS is None else min(len(handles), LEGEND_COLUMNS)
+    figure.legend(handles=handles, ncols=columns, loc="outside upper left", handlelength=1.4)
 
 
 def ordered(names) -> list[str]:

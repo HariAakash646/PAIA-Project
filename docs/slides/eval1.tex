@@ -3,6 +3,8 @@
 \usetheme{Arguelles}
 \setbeamertemplate{frametitle continuation}{}
 \usetikzlibrary{positioning,arrows.meta,fit}
+% The slide figures, from this directory in the repository and from a copy of the deck next to it.
+\graphicspath{{../figures/slides/}{../fused-sae-kernels/docs/figures/slides/}}
 
 % Uncomment to print each slide's speaker notes on a page after it.
 % \setbeameroption{show notes}
@@ -21,7 +23,7 @@
 
 \title{Fused Kernels for Sparse Autoencoders}
 \subtitle{}
-\event{Sparse and fused GPU kernels for top-$k$ sparse autoencoder training, which avoid the dense latent tensor.}
+\event{Sparse and fused CUDA and Triton kernels that shorten the training step of top-$k$ sparse autoencoders on NVIDIA GPUs by avoiding the dense latent tensor.}
 \date{}
 \author[Kulkarni, Aakash K, Rangnekar]{%
   \begin{tabular}{@{}l@{\hspace{1.6em}}l@{\hspace{1.6em}}l@{}}
@@ -50,13 +52,13 @@
     \draw[->] (x) -- node[above, font=\scriptsize] {encoder} (z);
     \draw[->] (z) -- node[above, font=\scriptsize] {top-$k$} (m);
     \draw[->] (m) -- node[above, font=\scriptsize] {decoder} (y);
-    \node[below=0.15 of z.south east, font=\scriptsize\itshape, text=oc-red-8] {stored densely in HBM};
+    \node[below=0.15 of z.south east, font=\scriptsize\itshape, text=oc-red-8] {stored densely in DRAM};
   \end{tikzpicture}
 
   \vspace{0.5em}
   \begin{itemize}
     \item A sparse autoencoder (SAE) maps each activation of $d$ entries to $n$ latents, keeps the $k$ largest, and rebuilds the activation from them.
-    \item The dense step of \texttt{sae\_lens} stores all $B \times n$ latents in GPU memory (HBM), although only $k$ per token are non-zero.
+    \item The dense step of \texttt{sae\_lens} stores all $B \times n$ latents in GPU memory (DRAM), although only $k$ per token are non-zero.
     \item We optimise the training step time, and also measure energy and peak memory, at unchanged reconstruction quality.
     \item Scope: sparse kernels for the products that sparsity can shrink, and a fused encoder that also selects the top $k$.
   \end{itemize}
@@ -66,7 +68,7 @@
     One SAE is trained per layer and per setting. Gemma Scope (Lieberum \etal{}, BlackboxNLP 2024) trained more than 400 SAEs with more than 20\% of the training compute of GPT-3.
     For the Gemma 3 270M shape, $k = 32$ and $n = 20{,}480$, so only $32 / 20{,}480 = 0.16\%$ of the entries are non-zero. At 4096 tokens the dense tensor occupies 320 MiB in 32-bit floats, and the step reads or writes it several times.
     A step runs six matrix products of the same size. Only the encoder product must stay dense, so the dense step does six times the work that sparsity cannot remove.
-    The CUDA kernels use coalesced loads, shared memory, warp shuffles and atomic additions.
+    The CUDA kernels use coalesced float4 loads, column slices sized so that the weights in use fit in half of the L2 cache, warp shuffles, shared memory and a CUB radix sort. The RTX 4090 and the RTX 2080 Ti use GDDR memory, which these slides call DRAM.
   }
 \end{frame}
 
@@ -92,49 +94,39 @@
     The compiled step runs \texttt{torch.compile} in the max-autotune mode with CUDA graphs. The OpenAI kernels replace our own kernels inside the same sparse step, so that comparison isolates the kernels. The gather step gathers the selected weight rows into a $B \times k \times d$ tensor, so it shows the gain from the sparse arithmetic without custom kernels.
     The four shapes are $d = 640$, $n = 20{,}480$, $k = 32$; $d = 1024$, $n = 32{,}768$, $k = 32$; $d = 1152$, $n = 36{,}864$, $k = 32$; and $d = 2048$, $n = 32{,}768$, $k = 64$, each with a batch of 4096 tokens.
     The activations are random, so the base model does not run during a measurement. Each step time is the median of 10 timed steps after 3 warm-up steps.
-    The RTX 4090 has compute capability 8.9 and a peak DRAM bandwidth of 1008 GB/s, and it ran driver 535.261.03.
+    The RTX 4090 has compute capability 8.9 and a peak DRAM bandwidth of 1008 GB/s, and it ran driver 535.261.03. The CUDA kernels compile with nvcc 12.8 and the flags -O3 and -lineinfo.
     The dense, compiled, OpenAI, gather and Triton steps start from the same \texttt{sae\_lens} weights and seed, and every step uses Adam with the same learning rate and gradient clipping. The \texttt{sparsify} step starts from its own initialisation and minimises the fraction of variance unexplained plus its AuxK loss instead of the squared error.
   }
 \end{frame}
 
-\begin{frame}{Baseline Results and Profiler Analysis}
-  \begin{columns}[T]
-    \begin{column}{0.47\textwidth}
-      \small
-      Step time in ms, 4096 tokens, no dead latents
-      \par\smallskip
-      \begin{tabular}{@{}lrrrr@{}}
-        & \scriptsize 270M & \scriptsize 0.6B & \scriptsize 1B & \scriptsize 1.7B \\
-        \hline
-        dense & 26.3 & 54.8 & 69.8 & 95.8 \\
-        sparsify & 11.0 & 21.4 & 25.9 & 42.9 \\
-        OpenAI & 12.1 & 22.8 & 29.0 & 41.2 \\
-        gather & 15.7 & 31.5 & 37.8 & 79.2 \\
-        \hline
-        Triton & 11.4 & 22.5 & 28.0 & 41.9 \\
-        CUDA & 11.2 & 21.6 & 26.7 & 37.8 \\
-      \end{tabular}
-      \par\medskip
-      Triton and CUDA are our sparse step. The CUDA step is 2.35 to 2.62 times faster than dense, against an ideal of 5.94 to 5.97.
-    \end{column}
-    \begin{column}{0.5\textwidth}
-      \small
-      \begin{itemize}
-        \item In the dense step on Qwen3 0.6B, the five shrinkable products take 46\% of the GPU time and the elementwise kernels 28\%.
-        \item In the CUDA step, the sparse kernels take 6\%. The encoder product and the top-$k$ take 37\%.
-        \item The GPU idles for 2.0\% of the dense step and 9.4\% of the CUDA step, which launches 164 kernels.
-        \item At $n = 16{,}384$, the Triton \kernel{sparse\_decode} hits the L2 cache on 88\% of its reads.
-      \end{itemize}
-    \end{column}
-  \end{columns}
+\begin{frame}{Baseline Results}
+  \centering
+  \includegraphics[height=0.7\textheight]{slide_step_speedup}
+
+  \raggedright\small
+  Each bar is the dense step time divided by the step time of one implementation, on 4096 tokens. The black line is the ideal speedup $6 / (1 + 5k/n)$.
 
   \note{
-    The step times come from the step benchmark on the four model shapes. The models are Gemma 3 270M, Qwen3 0.6B, Gemma 3 1B and Qwen3 1.7B. The Triton and CUDA rows are our own sparse step on the two backends. The \texttt{torchsparse} option of \texttt{sae\_lens} fails in the backward pass on every shape, because PyTorch has no sparse CUDA kernel for \texttt{view}.
+    The step times come from the step benchmark on the four model shapes. The Triton and CUDA bars are our own sparse step on the two backends. The \texttt{torchsparse} option of \texttt{sae\_lens} fails in the backward pass on every shape, because PyTorch has no sparse CUDA kernel for \texttt{view}.
+    Without dead latents, the step times in ms on Gemma 3 270M, Qwen3 0.6B, Gemma 3 1B and Qwen3 1.7B are 26.3, 54.8, 69.8 and 95.8 for dense; 11.0, 21.4, 25.9 and 42.9 for \texttt{sparsify}; 12.1, 22.8, 29.0 and 41.2 for OpenAI; 15.7, 31.5, 37.8 and 79.2 for gather; 11.4, 22.5, 28.0 and 41.9 for Triton; and 11.2, 21.6, 26.7 and 37.8 for CUDA\@. The throughput is 4096 tokens divided by the step time, so the dense step trains 156,000 tokens per second on Gemma 3 270M and the CUDA step 366,000.
     With 30\% dead latents, the AuxK loss runs as well. The CUDA step is then 1.52 to 2.13 times faster than the dense step, and the \texttt{sparsify} step 2.19 to 2.76 times. The \texttt{sparsify} step skips the encoder half of the AuxK gradient, so it does less work than the other steps. The gather step is slower than the dense step on the three smaller models and runs out of memory on Qwen3 1.7B.
-    The compiled step was traced but not timed in this run. Its GPU busy time per step is 24.8~ms against 25.5~ms for the dense step on Gemma 3 270M, and 51.2~ms against 54.2~ms on Qwen3 0.6B. It ran out of memory under Nsight Systems on the two larger models.
-    The split comes from the PyTorch profiler, which assigns every kernel of the step to a stage. On Qwen3 0.6B the dense step takes 53.9~ms of kernel time. Of that, the five products after the encoder take 24.7~ms, the elementwise kernels 15.2~ms, the encoder product 4.7~ms and the top-$k$ selection 3.1~ms. The CUDA step takes 21.2~ms, of which the sparse kernels take 1.3~ms.
-    The idle fractions and launch counts come from Nsight Systems traces of 10 steps. The dense step launches 122 kernels per step. With 30\% dead latents, the Triton \kernel{scatter\_add} is the largest kernel of the Triton step on all four models.
-    The L2 hit rate comes from Nsight Compute on the development shape with $n = 16{,}384$ and $k = 32$. The kernel reads 44~MB from DRAM, although it requests 348~MB of weight rows. The counters of the four model shapes are read after training. Nsight Compute needs a permission that the ADA cluster does not grant, so the counters come from the RTX 4090.
+  }
+\end{frame}
+
+\begin{frame}{Profiler Analysis}
+  \centering
+  \includegraphics[height=0.53\textheight]{slide_stages}
+
+  \raggedright\small
+  \begin{itemize}
+    \item The five products that sparsity shrinks take 46\% of the dense step. In the CUDA step, the encoder product and the top-$k$ take 37\%.
+    \item The GPU idles for 9.4\% of the CUDA step and 2.0\% of the dense step.
+  \end{itemize}
+
+  \note{
+    The split comes from the PyTorch profiler, which assigns every kernel of the step to a stage. On Qwen3 0.6B without dead latents, the dense step takes 53.9~ms of kernel time. Of that, the five products after the encoder take 24.7~ms, the elementwise kernels 15.2~ms, the optimizer and the gradient clipping 6.3~ms, the encoder product 4.7~ms and the top-$k$ selection 3.1~ms. The CUDA step takes 21.2~ms, of which the sparse kernels take 1.3~ms. With 30\% dead latents, the sparse kernels of the Triton step take 22.8~ms and those of the CUDA step 12.7~ms.
+    The idle fractions come from Nsight Systems traces of 10 steps on Qwen3 0.6B. The dense step launches 122 kernels per step and the CUDA step 164. With 30\% dead latents, the Triton \kernel{scatter\_add} is the largest kernel of the Triton step on all four models.
+    Nsight Compute on the development shape with $n = 16{,}384$ and $k = 32$ shows that the Triton \kernel{sparse\_decode} hits the L2 cache on 88\% of its reads. The kernel reads 44~MB from DRAM, although it requests 348~MB of weight rows. The counters of the four model shapes are still to be read. Nsight Compute needs a permission that the ADA cluster does not grant, so the counters come from the RTX 4090.
   }
 \end{frame}
 
@@ -148,7 +140,7 @@
       \item \kernel{sparse\_decode} sums the selected weight rows of a token, each scaled by its value.
       \item \kernel{scatter\_add} adds a token's row, scaled by each value, into every weight row it selected.
     \end{itemize}
-    \item The planned fused encoder computes the encoder product and the top-$k$ selection in one kernel, so the dense latent values never reach memory.
+    \item The encoder product and the top-$k$ take 37\% of the CUDA step on Qwen3 0.6B. The planned fused encoder computes both in one kernel, so the dense latent values never reach memory.
     \item The encoder product must stay dense, because the top $k$ is known only after all $n$ latent values exist. This caps the speedup near $6\times$.
   \end{itemize}
 
