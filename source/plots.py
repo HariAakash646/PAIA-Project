@@ -9,8 +9,8 @@ each one a caption. The output is PDF with the font embedded, and Typst includes
 Bar charts use thin horizontal bars. The bars of one shape sit together under the shape's name, and
 each bar ends in its value, so a value can be read without the axis.
 
-`plot_slides` draws the step speedup and the stage breakdown again for the slides. It keeps the four
-proposal shapes, names each by its base model, and sizes the figures to fit a 4:3 beamer slide.
+`plot_slides` draws the figures of the slides from the same functions. It keeps the four proposal
+shapes, names each by its base model, and sizes the figures to fit a 4:3 beamer slide.
 """
 
 import copy
@@ -35,6 +35,8 @@ TEXT_WIDTH = (21.0 - 2 * 1.9) / 2.54  # The text width in inches.
 # this order. The colours are soft tones that pass the colour-vision checks of the dataviz validator
 # for every combination that appears in one chart.
 ORDER = ("dense", "compiled", "torchsparse", "sparsify", "torch", "openai", "triton", "cuda")
+# The kernel backends, in the same order.
+BACKEND_ORDER = ("torch", "openai", "triton", "cuda")
 COLORS = {
     "dense": "#5b8fd1",
     "compiled": "#d9a53c",
@@ -75,6 +77,10 @@ GAP_ROWS = 0.5
 # and its bar rows are thinner, so that the four proposal shapes fit below the frame title.
 SLIDE_WIDTH = 4.6
 SLIDE_ROW_HEIGHT = 0.095
+
+# The peak FP32 rate of the RTX 4090 without tensor cores, from Table 2 of NVIDIA's Ada GPU architecture
+# whitepaper. The result files do not record it, so the roofline uses it when the GPU is an RTX 4090.
+PEAK_FLOPS = {"NVIDIA GeForce RTX 4090": 82.6e12}
 
 # The stages of the stage breakdown, as (label, colour, stage names in the result file). The colours
 # are the first six categorical slots of the dataviz reference palette, in its order, which pass its
@@ -286,6 +292,88 @@ def dram_bandwidth(run: dict) -> Figure:
     return figure
 
 
+def roofline(run: dict) -> Figure | None:
+    """
+    Plots each sparse_decode call on the roofline of its GPU, from the Nsight Compute counters.
+
+    A call does 2 B k d floating-point operations, a multiply and an add for every selected entry. The
+    operational intensity is those operations per byte of DRAM traffic that the counters measured,
+    and the rate is the operations per second of the measured duration. The sloped line is the peak
+    DRAM bandwidth and the flat line is the peak FP32 rate. It returns None if the peak rate of the
+    GPU is not known.
+    """
+    peak_flops = PEAK_FLOPS.get(run["environment"]["gpu"])
+    if peak_flops is None:
+        return None
+    records = [record for record in run["records"] if record["status"] == "ok"]
+    backends = ordered(record["backend"] for record in records)
+    bandwidth = run["environment"]["peak_bandwidth_gbs"] * 1e9
+
+    figure, axes = plt.subplots(layout="constrained", figsize=(TEXT_WIDTH, TEXT_WIDTH * 0.8))
+    intensities = []
+    for backend in backends:
+        rows = [record for record in records if record["backend"] == backend]
+        operations = [2 * row["shape"]["batch"] * row["shape"]["k"] * row["shape"]["d_in"] for row in rows]
+        traffic = [row["dram_read_bytes"] + row["dram_write_bytes"] for row in rows]
+        intensity = [count / moved for count, moved in zip(operations, traffic, strict=True)]
+        rate = [count / row["duration"] for count, row in zip(operations, rows, strict=True)]
+        intensities += intensity
+        axes.plot(
+            intensity,
+            rate,
+            MARKERS[backend],
+            color=COLORS[backend],
+            markersize=5.5,
+            markeredgecolor="white",
+            markeredgewidth=0.7,
+            label=NAMES.get(backend, backend),
+        )
+    ridge = peak_flops / bandwidth
+    low, high = min(intensities) / 2, max(max(intensities) * 2, ridge * 4)
+    axes.plot([low, ridge, high], [low * bandwidth, peak_flops, peak_flops], color=INK, linewidth=1.0)
+    axes.text(ridge, peak_flops * 1.25, f"{peak_flops / 1e12:.1f} TFLOP/s", ha="center", fontsize=7, color=INK)
+    # The bandwidth label sits above the sloped line, a factor of 20 below the ridge.
+    axes.text(ridge / 20, ridge / 20 * bandwidth * 2.2, f"{bandwidth / 1e9:.0f} GB/s", ha="center", fontsize=7, color=INK)
+    axes.set_xscale("log")
+    axes.set_yscale("log")
+    axes.set_xlim(low, high)
+    axes.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value / 1e12:g}"))
+    axes.xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
+    axes.set_xlabel("FLOP per DRAM byte")
+    axes.set_ylabel("TFLOP/s")
+    axes.grid(axis="x", visible=True)
+    figure.legend(ncols=min(len(backends), LEGEND_COLUMNS or len(backends)), loc="outside upper left", handlelength=1.0)
+    return figure
+
+
+def step_time(run: dict) -> Figure:
+    """Plots the median time of one training step for each implementation, with one panel per dead fraction."""
+    records = [record for record in run["records"] if record["status"] == "ok"]
+    implementations = ordered(record["implementation"] for record in records)
+    shapes = unique(record["shape"]["name"] for record in records)
+    fractions = unique(record["dead_fraction"] for record in records)
+
+    def times(fraction: float) -> dict[tuple[str, str], float]:
+        return {
+            (record["shape"]["name"], record["implementation"]): record["timing"]["median_ms"]
+            for record in records
+            if record["dead_fraction"] == fraction
+        }
+
+    height = figure_height(shapes, implementations, times(fractions[0]))
+    figure, panels = plt.subplots(
+        1, len(fractions), sharex=True, layout="constrained", figsize=(TEXT_WIDTH, height), squeeze=False
+    )
+    for axes, fraction in zip(panels[0], fractions, strict=True):
+        horizontal_bars(axes, shapes, implementations, times(fraction), "{:.1f}")
+        axes.set_title(dead_title(fraction))
+        axes.set_xlabel("step time on 4096 tokens (ms)")
+    largest = max(record["timing"]["median_ms"] for record in records)
+    panels[0][0].set_xlim(0, largest * 1.18)
+    legend(figure, implementations)
+    return figure
+
+
 def step_speedup(run: dict) -> Figure:
     """
     Plots the speedup of every implementation over the dense step, with one panel per dead fraction.
@@ -426,9 +514,10 @@ def stage_breakdown(run: dict) -> Figure:
     return figure
 
 
-def slide_run(run: dict, implementations: tuple[str, ...]) -> dict:
+def slide_run(run: dict, implementations: tuple[str, ...], fractions: tuple[float, ...] | None = None) -> dict:
     """
-    Returns a copy of a run with only the proposal shapes and the given implementations.
+    Returns a copy of a run with only the proposal shapes, the given implementations or backends, and
+    the given dead fractions, or every dead fraction if `fractions` is None.
 
     Each shape is renamed to its base model, such as "Qwen3 0.6B", which is the name the slides use.
     """
@@ -437,7 +526,9 @@ def slide_run(run: dict, implementations: tuple[str, ...]) -> dict:
     run["records"] = [
         record
         for record in run["records"]
-        if record["shape"]["name"] in models and record["implementation"] in implementations
+        if record["shape"]["name"] in models
+        and record.get("implementation", record.get("backend")) in implementations
+        and (fractions is None or record.get("dead_fraction") in fractions)
     ]
     for record in run["records"]:
         record["shape"]["name"] = models[record["shape"]["name"]]
@@ -446,29 +537,49 @@ def slide_run(run: dict, implementations: tuple[str, ...]) -> dict:
 
 def plot_slides(directory: Path, results: Path) -> list[Path]:
     """
-    Draws the slide figures from the newest step and stage results into `directory`.
+    Draws the slide figures from the newest step, stage and counter results into `directory`.
 
-    The stage breakdown shows Qwen3 0.6B only, so that it leaves room for text on its slide. It leaves
-    out the gather step, whose 186 ms with dead latents would compress every other bar, and which the
-    speedup figure shows.
+    The baseline results slide holds the step time of the four baselines and the roofline side by
+    side, so both are half as wide as the slide. The roofline uses the proposal shapes if the counters
+    have them. Otherwise it uses every shape and leaves out CUDA. The stage breakdown shows Qwen3 0.6B only. It leaves out the
+    gather step, whose 186 ms with dead latents would compress every other bar. The summary slide holds
+    the speedup of every implementation without dead latents, beside its text.
     """
     global TEXT_WIDTH, ROW_HEIGHT, NAMES, LEGEND_COLUMNS
     apply_style()
     directory.mkdir(parents=True, exist_ok=True)
     saved = TEXT_WIDTH, ROW_HEIGHT, NAMES, LEGEND_COLUMNS
-    TEXT_WIDTH, ROW_HEIGHT, NAMES, LEGEND_COLUMNS = SLIDE_WIDTH, SLIDE_ROW_HEIGHT, SLIDE_NAMES, 4
+    NAMES, ROW_HEIGHT = SLIDE_NAMES, SLIDE_ROW_HEIGHT
+    baselines = ("dense", "sparsify", "torch", "openai")
+    written = []
+
+    def save(name: str, width: float, columns: int, draw) -> None:
+        global TEXT_WIDTH, LEGEND_COLUMNS
+        TEXT_WIDTH, LEGEND_COLUMNS = width, columns
+        figure = draw()
+        if figure is None:
+            return
+        target = directory / f"{name}.pdf"
+        figure.savefig(target)
+        plt.close(figure)
+        written.append(target)
+
     try:
-        step = slide_run(load_run(latest_run(results, "step")), ORDER)
-        stages = slide_run(
-            load_run(latest_run(results, "stages")), ("dense", "sparsify", "openai", "triton", "cuda")
-        )
+        step = load_run(latest_run(results, "step"))
+        stages = slide_run(load_run(latest_run(results, "stages")), ("dense", "sparsify", "openai"))
         stages["records"] = [record for record in stages["records"] if record["shape"]["name"] == "Qwen3 0.6B"]
-        written = []
-        for name, figure in (("slide_step_speedup", step_speedup(step)), ("slide_stages", stage_breakdown(stages))):
-            target = directory / f"{name}.pdf"
-            figure.savefig(target)
-            plt.close(figure)
-            written.append(target)
+        counters = load_run(latest_run(results, "counters"))
+        proposal = slide_run(counters, BACKEND_ORDER)
+        if proposal["records"]:
+            counters = proposal
+        else:
+            # Counters without the proposal shapes come from before the CUDA kernels changed, so the
+            # CUDA points of such a run do not describe the current kernels.
+            counters["records"] = [record for record in counters["records"] if record["backend"] != "cuda"]
+        save("slide_step_time", SLIDE_WIDTH / 2, 2, lambda: step_time(slide_run(step, baselines, (0.0,))))
+        save("slide_roofline", SLIDE_WIDTH / 2, 2, lambda: roofline(counters))
+        save("slide_stages", SLIDE_WIDTH, 4, lambda: stage_breakdown(stages))
+        save("slide_step_speedup", SLIDE_WIDTH / 2, 2, lambda: step_speedup(slide_run(step, ORDER, (0.0,))))
     finally:
         TEXT_WIDTH, ROW_HEIGHT, NAMES, LEGEND_COLUMNS = saved
     return written
@@ -488,7 +599,7 @@ FIGURES: dict[str, list[tuple[str, Callable[[dict], Figure | None]]]] = {
         ("kernel_energy", kernel_energy),
     ],
     "step": [("step_speedup", step_speedup), ("step_energy", step_energy)],
-    "counters": [("dram_bandwidth", dram_bandwidth)],
+    "counters": [("dram_bandwidth", dram_bandwidth), ("roofline", roofline)],
 }
 
 

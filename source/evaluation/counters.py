@@ -110,7 +110,7 @@ def run_counter_benchmark(
         raise RuntimeError(f"{NCU} is not an executable file")
     environment = collect_environment()
     COUNTER_DIR.mkdir(parents=True, exist_ok=True)
-    print(f"Nsight Compute counters of sparse_decode on {environment.gpu}, {data} data")
+    print(f"Nsight Compute counters of sparse_decode on {environment.gpu}, {data} data, with {NCU}")
     print(TABLE.header())
 
     records = []
@@ -165,6 +165,8 @@ def read_counters(backend: str, shape: SAEShape, index_dtype: torch.dtype, data:
     and the occupancy are averaged over the kernels, weighted by their duration.
     """
     log = COUNTER_DIR / f"{backend}_{shape.name}_{data}.csv"
+    # A log left by an earlier run would be read as this run's output if ncu does not write a new one.
+    log.unlink(missing_ok=True)
     command = [
         NCU,
         "--profile-from-start",
@@ -192,11 +194,11 @@ def read_counters(backend: str, shape: SAEShape, index_dtype: torch.dtype, data:
     output = log.read_text() if log.exists() else ""
     if "ERR_NVGPUCTRPERM" in output + child.stdout + child.stderr:
         raise CounterPermissionError(
-            "This machine does not allow access to the GPU performance counters. Nsight Compute needs "
-            "administrator rights here, or a driver loaded with NVreg_RestrictProfilingToAdminUsers=0."
+            f"{NCU} has no access to the GPU performance counters. Nsight Compute needs administrator "
+            "rights here, or a driver loaded with NVreg_RestrictProfilingToAdminUsers=0."
         )
     if child.returncode != 0:
-        raise RuntimeError(f"ncu failed with exit code {child.returncode}:\n{child.stderr[-3000:]}")
+        raise RuntimeError(f"{NCU} failed with exit code {child.returncode}:\n{child.stderr[-3000:]}")
     kernels = parse_counters(output)
     if not kernels:
         raise RuntimeError(f"ncu recorded no kernels. Its log is {log}.")
