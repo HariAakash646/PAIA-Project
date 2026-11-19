@@ -11,9 +11,14 @@ build/
 dist/
 *.egg-info/
 
-# Files that runs produce.
-results/
-logs/
+# Files that runs produce. The result files in test/results/ are committed, except the archive of raw
+# downloads, superseded runs and test runs.
+test/results/archive/
+test/results/old/
+test/results/train-test-*/
+*.tmp
+test/logs/*
+!test/logs/.gitkeep
 scratch/
 wandb/
 
@@ -30,5 +35,9 @@ wandb/
 .idea/
 .DS_Store
 
-# The compiled report. docs/report.typ is the source.
-docs/report.pdf
+# LaTeX build files next to the report and the slides.
+docs/**/*.aux
+docs/**/*.blg
+docs/**/*.bbl
+docs/**/*.log
+docs/**/*.out

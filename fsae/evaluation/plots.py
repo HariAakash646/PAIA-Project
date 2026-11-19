@@ -1,0 +1,507 @@
+"""
+Figures for the report, drawn from the JSON files that the benchmarks write to test/results/.
+
+The text uses Computer Modern, the font of the LaTeX report, which matplotlib ships as cmr10. Each
+figure is as wide as the report's text block of 6.3 inches. The figures have no titles, because the
+report gives each one a caption. The output is PDF with the font embedded.
+
+Bar charts use thin horizontal bars. The bars of one shape sit together under the shape's name, and
+each bar ends in its value, so a value can be read without the axis.
+"""
+
+import json
+import warnings
+from collections.abc import Callable
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+from matplotlib import font_manager
+from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.ticker import FuncFormatter
+from matplotlib.transforms import blended_transform_factory
+
+FONT = "cmr10"
+TEXT_WIDTH = 6.3  # The width of the report's text block in inches.
+
+# Each implementation has one fixed colour in every figure, and the bars of a group follow this order.
+# The colours are shades of pink and purple, alternating light and dark so that neighbouring bars
+# differ in lightness. The dense baseline is a neutral grey.
+ORDER = ("dense", "compiled", "torchsparse", "sparsify", "torch", "openai", "triton", "cuda")
+COLORS = {
+    "dense": "#9a9893",
+    "compiled": "#e9a3c3",
+    "torchsparse": "#d9c2e3",
+    "sparsify": "#6c3483",
+    "torch": "#f5c6d8",
+    "openai": "#a5609d",
+    "triton": "#d36f9e",
+    "cuda": "#8e2f63",
+}
+MARKERS = {
+    "dense": "s",
+    "compiled": "v",
+    "torchsparse": "P",
+    "sparsify": "X",
+    "torch": "o",
+    "openai": "h",
+    "triton": "^",
+    "cuda": "D",
+}
+INK = "#1f1f1d"
+SECONDARY_INK = "#5f5e5a"
+GRID = "#e9e8e3"
+AXIS = "#c9c8c0"
+
+# The peak FP32 rate of the RTX 4090 without tensor cores, from Table 2 of NVIDIA's Ada GPU architecture
+# whitepaper. The result files do not record it, so the roofline uses it when the GPU is an RTX 4090.
+PEAK_FLOPS = {"NVIDIA GeForce RTX 4090": 82.6e12}
+
+# The height of one bar row in inches, and the space in rows for a group's name and after a group.
+ROW_HEIGHT = 0.14
+LABEL_ROWS = 1.2
+GAP_ROWS = 0.5
+
+
+def apply_style() -> None:
+    """Sets the matplotlib defaults for every figure."""
+    try:
+        font_manager.findfont(font_manager.FontProperties(family=FONT), fallback_to_default=False)
+        family = [FONT]
+    except ValueError:
+        warnings.warn(f"font {FONT} not found, so the default serif is used", stacklevel=2)
+        family = ["serif"]
+    plt.rcParams.update(
+        {
+            "font.family": family,
+            # Math text uses the report font too.
+            "mathtext.fontset": "cm",
+            # cmr10 has no minus sign, so axis labels draw it with mathtext.
+            "axes.formatter.use_mathtext": True,
+            "mathtext.rm": family[0],
+            "mathtext.it": f"{family[0]}:italic",
+            "font.size": 8,
+            "axes.titlesize": 8.5,
+            "axes.titlelocation": "left",
+            "axes.labelsize": 8.5,
+            "legend.fontsize": 8,
+            "xtick.labelsize": 8,
+            "ytick.labelsize": 8,
+            "text.color": INK,
+            "axes.labelcolor": INK,
+            "axes.titlecolor": INK,
+            "axes.edgecolor": AXIS,
+            "axes.linewidth": 0.6,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.grid": True,
+            "axes.grid.axis": "y",
+            "axes.axisbelow": True,
+            "grid.color": GRID,
+            "grid.linewidth": 0.6,
+            "xtick.color": SECONDARY_INK,
+            "ytick.color": SECONDARY_INK,
+            "xtick.major.size": 0,
+            "ytick.major.size": 0,
+            "xtick.minor.size": 0,
+            "ytick.minor.size": 0,
+            "legend.frameon": False,
+            "figure.dpi": 150,
+            "savefig.bbox": "tight",
+            "savefig.pad_inches": 0.02,
+            # Type 42 embeds the font as TrueType, so the text in the PDF stays selectable text.
+            "pdf.fonttype": 42,
+        }
+    )
+
+
+def latest_run(directory: Path, benchmark: str) -> Path:
+    """Returns the newest result file of a benchmark. File names start with a timestamp."""
+    runs = sorted((directory / benchmark).glob("*.json"))
+    if not runs:
+        raise FileNotFoundError(f"no {benchmark} results in {directory / benchmark}")
+    return runs[-1]
+
+
+def latest_runs(directory: Path) -> list[Path]:
+    """Returns the newest result file of every benchmark that has figures and at least one result."""
+    return [
+        latest_run(directory, benchmark)
+        for benchmark in FIGURES
+        if any((directory / benchmark).glob("*.json"))
+    ]
+
+
+def load_run(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def kernel_time(run: dict) -> Figure:
+    """Plots how many times faster than the gather backend each backend's kernel is, per shape."""
+    records = [record for record in run["records"] if record["status"] == "ok"]
+    shapes = unique(record["shape"]["name"] for record in records)
+    gather = {record["shape"]["name"]: record["timing"]["median_ms"] for record in records
+              if record["backend"] == "torch"}
+    backends = [name for name in ordered(record["backend"] for record in records) if name != "torch"]
+    values = {
+        (record["shape"]["name"], record["backend"]): gather[record["shape"]["name"]]
+        / record["timing"]["median_ms"]
+        for record in records
+        if record["backend"] in backends and record["shape"]["name"] in gather
+    }
+
+    figure, axes = plt.subplots(
+        layout="constrained", figsize=(TEXT_WIDTH, figure_height(shapes, backends, values))
+    )
+    horizontal_bars(axes, shapes, backends, values, "{:.1f}")
+    axes.axvline(1.0, color=AXIS, linewidth=0.8)
+    axes.set_xlim(0, max(values.values()) * 1.12)
+    axes.set_xlabel("times faster than the gather backend")
+    legend(figure, backends)
+    return figure
+
+
+def kernel_bandwidth(run: dict) -> Figure:
+    """
+    Plots the effective bandwidth for each shape and backend, with the GPU's theoretical peak.
+
+    The effective bandwidth counts every selected weight row as read from memory, so a bar can pass
+    the peak where the L2 cache serves repeated rows. A dark mark on each bar shows the compulsory
+    bandwidth, which counts each distinct row once. The bandwidth that memory delivered lies between
+    the mark and the smaller of the bar and the peak.
+    """
+    records = [record for record in run["records"] if record["status"] == "ok"]
+    shapes = unique(record["shape"]["name"] for record in records)
+    backends = ordered(record["backend"] for record in records)
+    peak = run["environment"]["peak_bandwidth_gbs"]
+    values = {(record["shape"]["name"], record["backend"]): record["effective_gbs"] for record in records}
+
+    figure, axes = plt.subplots(
+        layout="constrained", figsize=(TEXT_WIDTH, figure_height(shapes, backends, values))
+    )
+    rows = horizontal_bars(axes, shapes, backends, values, "{:.0f}")
+    for record in records:
+        row = rows[(record["shape"]["name"], record["backend"])]
+        axes.vlines(record["compulsory_gbs"], row - 0.38, row + 0.38, color=INK, linewidth=1.3)
+    axes.axvline(peak, color=SECONDARY_INK, linewidth=0.8, linestyle=(0, (4, 2)))
+    axes.set_xlim(0, max(max(values.values()), peak) * 1.12)
+    axes.set_xlabel("effective bandwidth (GB/s)")
+    extra = [
+        Line2D([], [], color=INK, linewidth=1.3, label="compulsory"),
+        Line2D(
+            [], [], color=SECONDARY_INK, linewidth=0.8, linestyle=(0, (4, 2)), label=f"peak {peak:.0f} GB/s"
+        ),
+    ]
+    legend(figure, backends, extra)
+    return figure
+
+
+def kernel_energy(run: dict) -> Figure | None:
+    """Plots the energy of one kernel call for each shape and backend, or returns None without energy data."""
+    records = [record for record in run["records"] if record["status"] == "ok" and "energy" in record]
+    if not records:
+        return None
+    shapes = unique(record["shape"]["name"] for record in records)
+    backends = ordered(record["backend"] for record in records)
+    values = {
+        (record["shape"]["name"], record["backend"]): 1e3 * record["energy"]["median_j"] for record in records
+    }
+
+    figure, axes = plt.subplots(
+        layout="constrained", figsize=(TEXT_WIDTH, figure_height(shapes, backends, values))
+    )
+    horizontal_bars(axes, shapes, backends, values, "{:.0f}")
+    axes.set_xlim(0, max(values.values()) * 1.12)
+    axes.set_xlabel("energy per call (mJ)")
+    legend(figure, backends)
+    return figure
+
+
+def dram_bandwidth(run: dict) -> Figure:
+    """Plots the DRAM bandwidth that Nsight Compute measured for each shape and backend, with the peak."""
+    records = [record for record in run["records"] if record["status"] == "ok"]
+    shapes = unique(record["shape"]["name"] for record in records)
+    backends = ordered(record["backend"] for record in records)
+    peak = run["environment"]["peak_bandwidth_gbs"]
+    values = {(record["shape"]["name"], record["backend"]): record["dram_gbs"] for record in records}
+
+    figure, axes = plt.subplots(
+        layout="constrained", figsize=(TEXT_WIDTH, figure_height(shapes, backends, values))
+    )
+    horizontal_bars(axes, shapes, backends, values, "{:.0f}")
+    axes.axvline(peak, color=SECONDARY_INK, linewidth=0.8, linestyle=(0, (4, 2)))
+    axes.set_xlim(0, max(max(values.values()), peak) * 1.12)
+    axes.set_xlabel("DRAM bandwidth (GB/s)")
+    extra = [
+        Line2D(
+            [], [], color=SECONDARY_INK, linewidth=0.8, linestyle=(0, (4, 2)), label=f"peak {peak:.0f} GB/s"
+        )
+    ]
+    legend(figure, backends, extra)
+    return figure
+
+
+def roofline(run: dict) -> Figure | None:
+    """
+    Plots each sparse_decode call on the roofline of its GPU, from the Nsight Compute counters.
+
+    A call does 2 B k d floating-point operations, a multiply and an add for every selected entry. The
+    operational intensity is those operations per byte of DRAM traffic that the counters measured,
+    and the rate is the operations per second of the measured duration. The sloped line is the peak
+    DRAM bandwidth and the flat line is the peak FP32 rate. It returns None if the peak rate of the
+    GPU is not known.
+    """
+    peak_flops = PEAK_FLOPS.get(run["environment"]["gpu"])
+    if peak_flops is None:
+        return None
+    records = [record for record in run["records"] if record["status"] == "ok"]
+    backends = ordered(record["backend"] for record in records)
+    bandwidth = run["environment"]["peak_bandwidth_gbs"] * 1e9
+
+    figure, axes = plt.subplots(layout="constrained", figsize=(TEXT_WIDTH, TEXT_WIDTH * 0.8))
+    intensities = []
+    for backend in backends:
+        rows = [record for record in records if record["backend"] == backend]
+        operations = [2 * row["shape"]["batch"] * row["shape"]["k"] * row["shape"]["d_in"] for row in rows]
+        traffic = [row["dram_read_bytes"] + row["dram_write_bytes"] for row in rows]
+        intensity = [count / moved for count, moved in zip(operations, traffic, strict=True)]
+        rate = [count / row["duration"] for count, row in zip(operations, rows, strict=True)]
+        intensities += intensity
+        axes.plot(
+            intensity,
+            rate,
+            MARKERS[backend],
+            color=COLORS[backend],
+            markersize=5.5,
+            markeredgecolor="white",
+            markeredgewidth=0.7,
+            label=backend,
+        )
+    ridge = peak_flops / bandwidth
+    low, high = min(intensities) / 2, max(max(intensities) * 2, ridge * 4)
+    axes.plot([low, ridge, high], [low * bandwidth, peak_flops, peak_flops], color=INK, linewidth=1.0)
+    axes.text(
+        ridge, peak_flops * 1.25, f"{peak_flops / 1e12:.1f} TFLOP/s", ha="center", fontsize=7, color=INK
+    )
+    # The bandwidth label sits above the sloped line, a factor of 20 below the ridge.
+    axes.text(
+        ridge / 20,
+        ridge / 20 * bandwidth * 2.2,
+        f"{bandwidth / 1e9:.0f} GB/s",
+        ha="center",
+        fontsize=7,
+        color=INK,
+    )
+    axes.set_xscale("log")
+    axes.set_yscale("log")
+    axes.set_xlim(low, high)
+    axes.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value / 1e12:g}"))
+    axes.xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
+    axes.set_xlabel("FLOP per DRAM byte")
+    axes.set_ylabel("TFLOP/s")
+    axes.grid(axis="x", visible=True)
+    figure.legend(ncols=len(backends), loc="outside upper left", handlelength=1.0)
+    return figure
+
+
+def step_speedup(run: dict) -> Figure:
+    """
+    Plots the speedup of every implementation over the dense step, with one panel per dead fraction.
+
+    A dark line across each group marks the ideal speedup of the shape, and a light line marks a
+    speedup of 1.
+    """
+    records = [record for record in run["records"] if record["status"] == "ok"]
+    dense = {
+        (record["shape"]["name"], record["dead_fraction"]): record["timing"]["median_ms"]
+        for record in records
+        if record["implementation"] == "dense"
+    }
+    others = [
+        record
+        for record in records
+        if record["implementation"] != "dense" and (record["shape"]["name"], record["dead_fraction"]) in dense
+    ]
+    implementations = ordered(record["implementation"] for record in others)
+    shapes = unique(record["shape"]["name"] for record in others)
+    fractions = unique(record["dead_fraction"] for record in others)
+    ideal = {record["shape"]["name"]: record["ideal_speedup"] for record in others}
+
+    def speedups(fraction: float) -> dict[tuple[str, str], float]:
+        return {
+            (record["shape"]["name"], record["implementation"]): dense[(record["shape"]["name"], fraction)]
+            / record["timing"]["median_ms"]
+            for record in others
+            if record["dead_fraction"] == fraction
+        }
+
+    height = figure_height(shapes, implementations, speedups(fractions[0]))
+    figure, panels = plt.subplots(
+        1, len(fractions), sharex=True, layout="constrained", figsize=(TEXT_WIDTH, height), squeeze=False
+    )
+    for axes, fraction in zip(panels[0], fractions, strict=True):
+        rows = horizontal_bars(axes, shapes, implementations, speedups(fraction), "{:.2f}")
+        for shape in shapes:
+            group = [row for (name, _), row in rows.items() if name == shape]
+            axes.vlines(ideal[shape], min(group) - 0.45, max(group) + 0.45, color=INK, linewidth=1.2)
+        axes.axvline(1.0, color=AXIS, linewidth=0.8)
+        axes.set_title(dead_title(fraction))
+        axes.set_xlabel("speedup over dense")
+    panels[0][0].set_xlim(0, max(ideal.values()) * 1.08)
+    legend(figure, implementations, [Line2D([], [], color=INK, linewidth=1.2, label="ideal")])
+    return figure
+
+
+def step_energy(run: dict) -> Figure | None:
+    """
+    Plots the energy of one training step for each implementation, with one panel per dead fraction.
+
+    It returns None if the run has no energy data.
+    """
+    records = [record for record in run["records"] if record["status"] == "ok" and "energy" in record]
+    if not records:
+        return None
+    implementations = ordered(record["implementation"] for record in records)
+    shapes = unique(record["shape"]["name"] for record in records)
+    fractions = unique(record["dead_fraction"] for record in records)
+
+    def energies(fraction: float) -> dict[tuple[str, str], float]:
+        return {
+            (record["shape"]["name"], record["implementation"]): record["energy"]["median_j"]
+            for record in records
+            if record["dead_fraction"] == fraction
+        }
+
+    height = figure_height(shapes, implementations, energies(fractions[0]))
+    figure, panels = plt.subplots(
+        1, len(fractions), sharex=True, layout="constrained", figsize=(TEXT_WIDTH, height), squeeze=False
+    )
+    for axes, fraction in zip(panels[0], fractions, strict=True):
+        horizontal_bars(axes, shapes, implementations, energies(fraction), "{:.1f}")
+        axes.set_title(dead_title(fraction))
+        axes.set_xlabel("energy per step (J)")
+    largest = max(record["energy"]["median_j"] for record in records)
+    panels[0][0].set_xlim(0, largest * 1.15)
+    legend(figure, implementations)
+    return figure
+
+
+def dead_title(fraction: float) -> str:
+    """Returns the panel title for a dead fraction."""
+    return "no dead latents" if fraction == 0 else f"{fraction:.0%} dead latents, AuxK loss on"
+
+
+# The figures drawn for each benchmark, as (file name, drawing function) pairs. A drawing function
+# returns None when the run lacks the data for its figure.
+FIGURES: dict[str, list[tuple[str, Callable[[dict], Figure | None]]]] = {
+    "kernels": [
+        ("kernel_time", kernel_time),
+        ("kernel_bandwidth", kernel_bandwidth),
+        ("kernel_energy", kernel_energy),
+    ],
+    "step": [("step_speedup", step_speedup), ("step_energy", step_energy)],
+    "counters": [("dram_bandwidth", dram_bandwidth), ("roofline", roofline)],
+}
+
+
+def plot_run(path: Path, directory: Path) -> list[Path]:
+    """Draws every figure for one benchmark run into `directory` and returns the files it wrote."""
+    apply_style()
+    run = load_run(path)
+    directory.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name, draw in FIGURES[run["benchmark"]]:
+        figure = draw(run)
+        if figure is None:
+            continue
+        target = directory / f"{name}.pdf"
+        figure.savefig(target)
+        plt.close(figure)
+        written.append(target)
+    return written
+
+
+def bar_rows(groups, series, values) -> tuple[dict[tuple[str, str], float], dict[str, float], float]:
+    """
+    Lays out the rows of a horizontal bar chart, from the top down.
+
+    Each group gets a row for its name, then one row per bar it has in `values`, then a gap. The
+    function returns the centre of each bar, the centre of each group name, and the total height, all
+    in rows.
+    """
+    bars, labels = {}, {}
+    row = 0.0
+    for group in groups:
+        present = [name for name in series if (group, name) in values]
+        if not present:
+            continue
+        labels[group] = row + LABEL_ROWS / 2
+        row += LABEL_ROWS
+        for name in present:
+            bars[(group, name)] = row + 0.5
+            row += 1
+        row += GAP_ROWS
+    return bars, labels, row
+
+
+def figure_height(groups, series, values) -> float:
+    """Returns the figure height in inches for a horizontal bar chart, including the legend and axis."""
+    _, _, rows = bar_rows(groups, series, values)
+    return rows * ROW_HEIGHT + 0.65
+
+
+def horizontal_bars(axes, groups, series, values: dict[tuple[str, str], float], label: str) -> dict:
+    """
+    Draws one thin horizontal bar for each (group, series) pair in `values`.
+
+    The group's name sits above its bars at the left edge, and each bar ends in its value, formatted
+    with `label`. The function returns the row of each bar, so callers can draw marks on the bars.
+    """
+    rows, labels, total = bar_rows(groups, series, values)
+    for name in series:
+        keys = [key for key in rows if key[1] == name]
+        if not keys:
+            continue
+        bars = axes.barh(
+            [rows[key] for key in keys],
+            [values[key] for key in keys],
+            height=0.72,
+            color=COLORS[name],
+            label=name,
+        )
+        texts = [label.format(values[key]) for key in keys]
+        axes.bar_label(bars, texts, padding=2.5, fontsize=6.8, color=SECONDARY_INK)
+    # The group names are placed in axes coordinates across and in rows down.
+    transform = blended_transform_factory(axes.transAxes, axes.transData)
+    for group, row in labels.items():
+        axes.text(0, row, group, transform=transform, ha="left", va="center", fontsize=7.8, color=INK)
+    axes.set_ylim(total, 0)
+    axes.set_yticks([])
+    axes.spines["left"].set_visible(False)
+    axes.grid(axis="y", visible=False)
+    axes.grid(axis="x", visible=True)
+    return rows
+
+
+def legend(figure: Figure, series, extra: list | None = None) -> None:
+    """Places one legend in a row above the whole figure, with a patch per series and any extra lines."""
+    handles = [plt.Rectangle((0, 0), 1, 1, color=COLORS[name], label=name) for name in series]
+    handles += extra or []
+    # Constrained layout places an "outside" legend above the axes and keeps the space it needs.
+    figure.legend(handles=handles, ncols=len(handles), loc="outside upper left", handlelength=1.4)
+
+
+def ordered(names) -> list[str]:
+    """Returns the distinct implementation names in the fixed order of ORDER."""
+    return sorted(set(names), key=ORDER.index)
+
+
+def offsets(count: int, width: float) -> list[float]:
+    """Returns the x offsets that spread `count` items evenly over `width`, centred on zero."""
+    step = width / count
+    return [-width / 2 + step * (index + 0.5) for index in range(count)]
+
+
+def unique(values) -> list:
+    """Returns the distinct values in the order they first appear."""
+    return list(dict.fromkeys(values))

@@ -12,11 +12,10 @@ requires-python = ">=3.11,<3.14"
 dependencies = [
     "datasets>=3.1",
     "matplotlib>=3.9",
-    # The sparsify package in baseline/vendor/ imports natsort and schedulefree.
     "natsort>=8.4",
-    # NVML reads the GPU power draw and energy counter.
     "nvidia-ml-py>=12",
     "ninja>=1.11",
+    "nvidia-cutlass==4.2.0.0",
     "sae-lens>=6.50,<7",
     "schedulefree>=1.4",
     "torch>=2.13",
@@ -24,7 +23,7 @@ dependencies = [
 ]
 
 [project.scripts]
-fsae = "source.cli:main"
+fsae = "fsae.cli:main"
 
 [dependency-groups]
 dev = [
@@ -37,7 +36,7 @@ requires = ["uv_build>=0.12,<0.13"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = ["source", "baseline"]
+module-name = ["fsae", "base"]
 module-root = ""
 
 [tool.uv.sources]
@@ -49,7 +48,8 @@ url = "https://download.pytorch.org/whl/cu126"
 explicit = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["test"]
+python_files = ["*.py"]
 addopts = ["-ra", "--strict-markers"]
 markers = [
     "gpu: needs a CUDA device",
@@ -58,10 +58,9 @@ markers = [
 
 [tool.ruff]
 line-length = 110
-# The external code in baseline/vendor/ stays as its authors wrote it.
-extend-exclude = ["baseline/vendor"]
+extend-exclude = ["base/vendor"]
 target-version = "py311"
-src = [".", "tests"]
+src = [".", "test"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]
