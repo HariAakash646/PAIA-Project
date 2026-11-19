@@ -1,0 +1,70 @@
+{
+  "benchmark": "sparse_dot",
+  "environment": {
+    "timestamp": "2026-10-25T18:04:26+00:00",
+    "hostname": "gnode044",
+    "slurm_job_id": "39357",
+    "git_commit": "cb4eccf454b2f93cbe4a4982ac79398904c2614a",
+    "git_dirty": true,
+    "gpu": "NVIDIA GeForce RTX 2080 Ti",
+    "compute_capability": "7.5",
+    "gpu_memory_gib": 10.57,
+    "peak_bandwidth_gbs": 616.0,
+    "driver": "570.211.01",
+    "cuda_runtime": "12.6",
+    "nvcc": "12.6",
+    "python": "3.12.13",
+    "torch": "2.14.1+cu126",
+    "triton": "3.8.0",
+    "sae_lens": "6.54.5"
+  },
+  "protocol": {
+    "warmup": 3,
+    "repetitions": 10
+  },
+  "parameters": {
+    "backends": [
+      "cuda"
+    ],
+    "baseline": "cuda",
+    "index_dtype": "int64",
+    "seed": 0,
+    "include_auxk": false,
+    "batch_size": 32,
+    "allow_tf32": false,
+    "input_distribution": "standard normal; uniform row indices with replacement"
+  },
+  "records": [
+    {
+      "shape": {
+        "name": "d640-n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 32,
+        "base_model": null
+      },
+      "backend": "cuda",
+      "status": "ok",
+      "timing": {
+        "median_ms": 0.029839999973773956,
+        "iqr_ms": 0.025599998887628317,
+        "cv": 0.6020483351111584,
+        "samples_ms": [
+          0.10633599758148193,
+          0.03699199855327606,
+          0.030719999223947525,
+          0.028960000723600388,
+          0.028831999748945236,
+          0.05119999870657921,
+          0.026399999856948853,
+          0.0568000003695488,
+          0.0272000003606081,
+          0.024639999493956566
+        ]
+      },
+      "peak_memory_bytes": 42082304,
+      "speedup": 1.0
+    }
+  ]
+}

@@ -1,0 +1,1433 @@
+{
+  "benchmark": "trace",
+  "environment": {
+    "timestamp": "2026-10-18T20:31:59+00:00",
+    "hostname": "gnode046",
+    "slurm_job_id": "27331",
+    "git_commit": "cb4eccf454b2f93cbe4a4982ac79398904c2614a",
+    "git_dirty": true,
+    "gpu": "NVIDIA GeForce RTX 2080 Ti",
+    "compute_capability": "7.5",
+    "gpu_memory_gib": 10.57,
+    "peak_bandwidth_gbs": 616.0,
+    "driver": "570.211.01",
+    "cuda_runtime": "12.6",
+    "nvcc": "12.6",
+    "python": "3.12.13",
+    "torch": "2.14.1+cu126",
+    "triton": "3.8.0",
+    "sae_lens": "6.54.5"
+  },
+  "protocol": null,
+  "parameters": {
+    "implementations": [
+      "dense",
+      "compiled",
+      "triton"
+    ],
+    "dead_fractions": [
+      0.0,
+      0.3
+    ],
+    "steps": 10,
+    "warmup_steps": 3
+  },
+  "records": [
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "dense",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/dense_n16k-k32_dead0.nsys-rep",
+      "launches": 104.0,
+      "busy_ms": 56.8390854,
+      "span_ms": 57.6051182,
+      "idle_fraction": 0.013297998926768972,
+      "kernels": [
+        {
+          "name": "volta_sgemm_128x128_tn",
+          "ms": 13.1852106,
+          "calls": 2.0,
+          "share": 0.23197436248683903
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 12.8010746,
+          "calls": 2.0,
+          "share": 0.2252160552886025
+        },
+        {
+          "name": "volta_sgemm_128x128_nt",
+          "ms": 6.0932558,
+          "calls": 1.0,
+          "share": 0.107201862189007
+        },
+        {
+          "name": "volta_sgemm_128x64_nt",
+          "ms": 6.0433841,
+          "calls": 1.0,
+          "share": 0.1063244430741667
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 4.1601951,
+          "calls": 6.0,
+          "share": 0.07319250601453203
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 2.8580291,
+          "calls": 4.0,
+          "share": 0.05028281296025217
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 2.0589678,
+          "calls": 4.0,
+          "share": 0.036224506174056065
+        },
+        {
+          "name": "void at::native::reduce_kernel<(int)128, (int)4, at::native::ReduceOp<float, at::native::func_wrapper_t<float, at::native::sum_functor<float, float, float>::operator ()(at::TensorIterator &)::[lambda(float, float) (instance 1)]>, unsigned int, float, (int)4, (int)4>>(T3)",
+          "ms": 1.4584914,
+          "calls": 5.0,
+          "share": 0.025660008244960255
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.0416138000000001,
+          "calls": 3.0,
+          "share": 0.01832566081367664
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 0.9545325,
+          "calls": 1.0,
+          "share": 0.016793593585867236
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "compiled",
+      "status": "failed",
+      "exit_code": 139,
+      "error": "e-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/sae.py\", line 1085, in training_forward_pass\nW1019 02:02:30.261000 735403 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     aux_losses = self.calculate_aux_loss(\nW1019 02:02:30.261000 735403 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                  ^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:02:30.261000 735403 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/topk_sae.py\", line 441, in calculate_aux_loss\nW1019 02:02:30.261000 735403 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     topk_loss = self.calculate_topk_aux_loss(\nW1019 02:02:30.261000 735403 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:02:30.261000 735403 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/topk_sae.py\", line 498, in calculate_topk_aux_loss\nW1019 02:02:30.261000 735403 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     if dead_neuron_mask is None or (num_dead := int(dead_neuron_mask.sum())) == 0:\nW1019 02:02:30.261000 735403 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:02:30.261000 735403 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0] \nW1019 02:02:30.261000 735403 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0] \n"
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "triton",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/triton_n16k-k32_dead0.nsys-rep",
+      "launches": 122.0,
+      "busy_ms": 22.91198,
+      "span_ms": 23.4797692,
+      "idle_fraction": 0.02418206052894256,
+      "kernels": [
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 7.324642900000001,
+          "calls": 1.0,
+          "share": 0.31968615981682946
+        },
+        {
+          "name": "scatter_add_kernel",
+          "ms": 2.2471604,
+          "calls": 2.0,
+          "share": 0.098077966199342
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 2.1687965,
+          "calls": 4.0,
+          "share": 0.09465775109789726
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.1097501,
+          "calls": 2.0,
+          "share": 0.048435364381428404
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 1.106406,
+          "calls": 1.0,
+          "share": 0.048289410168828706
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.0325951,
+          "calls": 3.0,
+          "share": 0.04506791207045397
+        },
+        {
+          "name": "sparse_dot_kernel",
+          "ms": 0.9533155999999999,
+          "calls": 2.0,
+          "share": 0.04160773534194775
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 3)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 0.7178386999999999,
+          "calls": 2.0,
+          "share": 0.0313302778721001
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::FillFunctor<float>, std::array<char *, (unsigned long)1>, (bool)0>(int, T2, T3)",
+          "ms": 0.649583,
+          "calls": 9.0,
+          "share": 0.0283512380859271
+        },
+        {
+          "name": "void at::native::<unnamed>::multi_tensor_apply_kernel<at::native::<unnamed>::TensorListScalarListMetadata<float, (int)3>, at::native::<unnamed>::PointwiseOpScalarListFunctor<float, (int)3, (int)3, (int)0>, std::divides<float>>(T1, T2, T3...)",
+          "ms": 0.6208984000000001,
+          "calls": 2.0,
+          "share": 0.027099290414883393
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "dense",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/dense_n16k-k32_dead30.nsys-rep",
+      "launches": 163.0,
+      "busy_ms": 89.6170391,
+      "span_ms": 89.8396848,
+      "idle_fraction": 0.0024782555782074667,
+      "kernels": [
+        {
+          "name": "volta_sgemm_128x128_tn",
+          "ms": 19.6432929,
+          "calls": 3.0,
+          "share": 0.2191914963635526
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 19.1710178,
+          "calls": 3.0,
+          "share": 0.21392157108212248
+        },
+        {
+          "name": "volta_sgemm_128x64_nt",
+          "ms": 12.0411245,
+          "calls": 2.0,
+          "share": 0.13436199879984653
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 6.2843557,
+          "calls": 10.0,
+          "share": 0.0701245629526718
+        },
+        {
+          "name": "volta_sgemm_128x128_nt",
+          "ms": 6.044082400000001,
+          "calls": 1.0,
+          "share": 0.06744345116396509
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 4.4670533,
+          "calls": 8.0,
+          "share": 0.04984602643494389
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 4.2875656,
+          "calls": 7.0,
+          "share": 0.04784319637268623
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::CUDAFunctor_add<float>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 2.4313113,
+          "calls": 9.0,
+          "share": 0.027130011484612863
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 1.9538785,
+          "calls": 2.0,
+          "share": 0.021802533531818057
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::<unnamed>::where_kernel_impl(at::TensorIterator &)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 3)]::operator ()() const::[lambda(bool, unsigned int, unsigned int) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.9295617,
+          "calls": 2.0,
+          "share": 0.02153119227524222
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "compiled",
+      "status": "failed",
+      "exit_code": 139,
+      "error": "e-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/sae.py\", line 1085, in training_forward_pass\nW1019 02:03:31.672000 735784 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     aux_losses = self.calculate_aux_loss(\nW1019 02:03:31.672000 735784 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                  ^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:03:31.672000 735784 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/topk_sae.py\", line 441, in calculate_aux_loss\nW1019 02:03:31.672000 735784 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     topk_loss = self.calculate_topk_aux_loss(\nW1019 02:03:31.672000 735784 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:03:31.672000 735784 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/topk_sae.py\", line 498, in calculate_topk_aux_loss\nW1019 02:03:31.672000 735784 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     if dead_neuron_mask is None or (num_dead := int(dead_neuron_mask.sum())) == 0:\nW1019 02:03:31.672000 735784 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:03:31.672000 735784 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0] \nW1019 02:03:31.672000 735784 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0] \n"
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "triton",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/triton_n16k-k32_dead30.nsys-rep",
+      "launches": 202.0,
+      "busy_ms": 50.2281183,
+      "span_ms": 50.5127679,
+      "idle_fraction": 0.005635200996380152,
+      "kernels": [
+        {
+          "name": "scatter_add_kernel",
+          "ms": 15.0353821,
+          "calls": 4.0,
+          "share": 0.299341934535501
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 5.9747814,
+          "calls": 1.0,
+          "share": 0.11895292123654969
+        },
+        {
+          "name": "sparse_dot_kernel",
+          "ms": 4.8590741,
+          "calls": 4.0,
+          "share": 0.09674011817400693
+        },
+        {
+          "name": "sparse_decode_kernel",
+          "ms": 4.4933391,
+          "calls": 4.0,
+          "share": 0.08945863894726074
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 4.3787223,
+          "calls": 8.0,
+          "share": 0.08717671392439959
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 1.8635518,
+          "calls": 2.0,
+          "share": 0.03710176417259892
+        },
+        {
+          "name": "void <unnamed>::indexing_backward_kernel_stride_1<float>(const long *, const long *, const T1 *, T1 *, long, long, long, long, bool)",
+          "ms": 1.2562251,
+          "calls": 4.0,
+          "share": 0.025010395422278838
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.1646641000000002,
+          "calls": 3.0,
+          "share": 0.023187492174079713
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::<unnamed>::masked_fill_kernel(at::TensorIterator &, const c10::Scalar &)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float, bool) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.1242128999999998,
+          "calls": 2.0,
+          "share": 0.022382142474168698
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.0432762,
+          "calls": 3.0,
+          "share": 0.020770760189915378
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "dense",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/dense_n16k-k64_dead0.nsys-rep",
+      "launches": 104.0,
+      "busy_ms": 56.9538146,
+      "span_ms": 57.8352651,
+      "idle_fraction": 0.015240709945323672,
+      "kernels": [
+        {
+          "name": "volta_sgemm_128x128_tn",
+          "ms": 13.2031209,
+          "calls": 2.0,
+          "share": 0.23182153807832917
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 12.775527199999999,
+          "calls": 2.0,
+          "share": 0.22431381093128747
+        },
+        {
+          "name": "volta_sgemm_128x128_nt",
+          "ms": 6.0913178,
+          "calls": 1.0,
+          "share": 0.10695188448360753
+        },
+        {
+          "name": "volta_sgemm_128x64_nt",
+          "ms": 6.053336900000001,
+          "calls": 1.0,
+          "share": 0.10628501255822818
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 4.1613812999999995,
+          "calls": 6.0,
+          "share": 0.07306589258728949
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 2.8586426,
+          "calls": 4.0,
+          "share": 0.05019229388017146
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 2.0587595,
+          "calls": 4.0,
+          "share": 0.03614787726615242
+        },
+        {
+          "name": "void at::native::reduce_kernel<(int)128, (int)4, at::native::ReduceOp<float, at::native::func_wrapper_t<float, at::native::sum_functor<float, float, float>::operator ()(at::TensorIterator &)::[lambda(float, float) (instance 1)]>, unsigned int, float, (int)4, (int)4>>(T3)",
+          "ms": 1.4596635,
+          "calls": 5.0,
+          "share": 0.02562889791055365
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.0419952,
+          "calls": 3.0,
+          "share": 0.01829544179469236
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 0.9612636,
+          "calls": 1.0,
+          "share": 0.01687794938321831
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "compiled",
+      "status": "failed",
+      "exit_code": 139,
+      "error": "e-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/sae.py\", line 1085, in training_forward_pass\nW1019 02:04:34.168000 736160 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     aux_losses = self.calculate_aux_loss(\nW1019 02:04:34.168000 736160 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                  ^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:04:34.168000 736160 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/topk_sae.py\", line 441, in calculate_aux_loss\nW1019 02:04:34.168000 736160 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     topk_loss = self.calculate_topk_aux_loss(\nW1019 02:04:34.168000 736160 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:04:34.168000 736160 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/topk_sae.py\", line 498, in calculate_topk_aux_loss\nW1019 02:04:34.168000 736160 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     if dead_neuron_mask is None or (num_dead := int(dead_neuron_mask.sum())) == 0:\nW1019 02:04:34.168000 736160 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:04:34.168000 736160 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0] \nW1019 02:04:34.168000 736160 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0] \n"
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "triton",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/triton_n16k-k64_dead0.nsys-rep",
+      "launches": 122.0,
+      "busy_ms": 26.1785955,
+      "span_ms": 26.650052,
+      "idle_fraction": 0.017690640903815114,
+      "kernels": [
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 7.1578694,
+          "calls": 1.0,
+          "share": 0.27342450056191897
+        },
+        {
+          "name": "scatter_add_kernel",
+          "ms": 4.3989739000000005,
+          "calls": 2.0,
+          "share": 0.16803704767125494
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 2.1522187,
+          "calls": 4.0,
+          "share": 0.08221291703750876
+        },
+        {
+          "name": "sparse_dot_kernel",
+          "ms": 1.5509138,
+          "calls": 2.0,
+          "share": 0.05924358317847877
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.1111246000000001,
+          "calls": 2.0,
+          "share": 0.04244401117699381
+        },
+        {
+          "name": "sparse_decode_kernel",
+          "ms": 1.0917361,
+          "calls": 2.0,
+          "share": 0.04170338702853635
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 1.0866198999999999,
+          "calls": 1.0,
+          "share": 0.04150795255612548
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.0335897,
+          "calls": 3.0,
+          "share": 0.03948224418685869
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 3)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 0.70916,
+          "calls": 2.0,
+          "share": 0.027089306605467052
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::FillFunctor<float>, std::array<char *, (unsigned long)1>, (bool)0>(int, T2, T3)",
+          "ms": 0.6461708,
+          "calls": 9.0,
+          "share": 0.024683172937982865
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "dense",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/dense_n16k-k64_dead30.nsys-rep",
+      "launches": 163.0,
+      "busy_ms": 89.56939340000001,
+      "span_ms": 89.82788020000001,
+      "idle_fraction": 0.0028775787586714507,
+      "kernels": [
+        {
+          "name": "volta_sgemm_128x128_tn",
+          "ms": 19.580163300000002,
+          "calls": 3.0,
+          "share": 0.21860328128559148
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 19.150617699999998,
+          "calls": 3.0,
+          "share": 0.21380760740978738
+        },
+        {
+          "name": "volta_sgemm_128x64_nt",
+          "ms": 12.008882,
+          "calls": 2.0,
+          "share": 0.1340734992629748
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 6.2855462,
+          "calls": 10.0,
+          "share": 0.07017515650608391
+        },
+        {
+          "name": "volta_sgemm_128x128_nt",
+          "ms": 6.0169464,
+          "calls": 1.0,
+          "share": 0.0671763665198608
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 4.4587626,
+          "calls": 8.0,
+          "share": 0.04977997986530966
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 4.2889362,
+          "calls": 7.0,
+          "share": 0.04788394826842715
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::CUDAFunctor_add<float>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 2.4312951000000003,
+          "calls": 9.0,
+          "share": 0.02714426220508489
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 1.9489847,
+          "calls": 2.0,
+          "share": 0.021759494242594702
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::<unnamed>::where_kernel_impl(at::TensorIterator &)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 3)]::operator ()() const::[lambda(bool, unsigned int, unsigned int) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.9303351000000002,
+          "calls": 2.0,
+          "share": 0.021551280261321942
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "compiled",
+      "status": "failed",
+      "exit_code": 1,
+      "error": "2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/torch/_inductor/cudagraph_trees.py\", line 2406, in run\n    out = self._run(new_inputs, function_id)\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/torch/_inductor/cudagraph_trees.py\", line 2618, in _run\n    return self.record_function(new_inputs, function_id)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/torch/_inductor/cudagraph_trees.py\", line 2659, in record_function\n    node = CUDAGraphNode(\n           ^^^^^^^^^^^^^^\n  File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/torch/_inductor/cudagraph_trees.py\", line 1177, in __init__\n    self.recording_outputs: OutputType | None = self._record(\n                                                ^^^^^^^^^^^^^\n  File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/torch/_inductor/cudagraph_trees.py\", line 1472, in _record\n    torch.cuda.graph(\n  File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/torch/cuda/graphs.py\", line 1210, in __exit__\n    self.cuda_graph.capture_end()\n  File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/torch/cuda/graphs.py\", line 649, in capture_end\n    self.capture_end_pre()\n  File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/torch/cuda/graphs.py\", line 630, in capture_end_pre\n    super().capture_end_pre()\ntorch.AcceleratorError: CUDA error: operation failed due to a previous error during capture\nSearch for `cudaErrorStreamCaptureInvalidated' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\n\n"
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "triton",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/triton_n16k-k64_dead30.nsys-rep",
+      "launches": 202.0,
+      "busy_ms": 53.3061925,
+      "span_ms": 53.590166,
+      "idle_fraction": 0.005298985265319023,
+      "kernels": [
+        {
+          "name": "scatter_add_kernel",
+          "ms": 16.898217600000002,
+          "calls": 4.0,
+          "share": 0.31700289980380797
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 5.9194979000000005,
+          "calls": 1.0,
+          "share": 0.11104709645131755
+        },
+        {
+          "name": "sparse_dot_kernel",
+          "ms": 5.4407041,
+          "calls": 4.0,
+          "share": 0.10206514186883635
+        },
+        {
+          "name": "sparse_decode_kernel",
+          "ms": 4.9402788,
+          "calls": 4.0,
+          "share": 0.09267739015499935
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 4.3668809,
+          "calls": 8.0,
+          "share": 0.08192070555404984
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 1.8632541999999999,
+          "calls": 2.0,
+          "share": 0.034953803913119474
+        },
+        {
+          "name": "void <unnamed>::indexing_backward_kernel_stride_1<float>(const long *, const long *, const T1 *, T1 *, long, long, long, long, bool)",
+          "ms": 1.3764958999999999,
+          "calls": 4.0,
+          "share": 0.025822438922082084
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.1648081000000001,
+          "calls": 3.0,
+          "share": 0.021851271782354367
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::<unnamed>::masked_fill_kernel(at::TensorIterator &, const c10::Scalar &)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float, bool) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.1246128999999998,
+          "calls": 2.0,
+          "share": 0.021097228056571476
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.0439129,
+          "calls": 3.0,
+          "share": 0.019583332649391532
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "dense",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/dense_n16k-k128_dead0.nsys-rep",
+      "launches": 104.0,
+      "busy_ms": 57.025305700000004,
+      "span_ms": 57.8882277,
+      "idle_fraction": 0.014906692332541382,
+      "kernels": [
+        {
+          "name": "volta_sgemm_128x128_tn",
+          "ms": 13.1170761,
+          "calls": 2.0,
+          "share": 0.230022021609259
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 12.757392300000001,
+          "calls": 2.0,
+          "share": 0.2237145797536689
+        },
+        {
+          "name": "volta_sgemm_128x128_nt",
+          "ms": 6.0556407000000005,
+          "calls": 1.0,
+          "share": 0.10619216548978536
+        },
+        {
+          "name": "volta_sgemm_128x64_nt",
+          "ms": 6.0244315,
+          "calls": 1.0,
+          "share": 0.10564487863850242
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 4.1620507,
+          "calls": 6.0,
+          "share": 0.07298603048085019
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 2.8594518,
+          "calls": 4.0,
+          "share": 0.050143559335623165
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 2.0610832,
+          "calls": 4.0,
+          "share": 0.036143308215531404
+        },
+        {
+          "name": "void at::native::reduce_kernel<(int)128, (int)4, at::native::ReduceOp<float, at::native::func_wrapper_t<float, at::native::sum_functor<float, float, float>::operator ()(at::TensorIterator &)::[lambda(float, float) (instance 1)]>, unsigned int, float, (int)4, (int)4>>(T3)",
+          "ms": 1.4584443,
+          "calls": 5.0,
+          "share": 0.02557538766512917
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.0416245,
+          "calls": 3.0,
+          "share": 0.0182660046660653
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 0.9749146999999999,
+          "calls": 1.0,
+          "share": 0.01709617665407798
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "compiled",
+      "status": "failed",
+      "exit_code": 139,
+      "error": "e-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/sae.py\", line 1085, in training_forward_pass\nW1019 02:06:44.498000 736893 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     aux_losses = self.calculate_aux_loss(\nW1019 02:06:44.498000 736893 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                  ^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:06:44.498000 736893 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/topk_sae.py\", line 441, in calculate_aux_loss\nW1019 02:06:44.498000 736893 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     topk_loss = self.calculate_topk_aux_loss(\nW1019 02:06:44.498000 736893 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:06:44.498000 736893 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/topk_sae.py\", line 498, in calculate_topk_aux_loss\nW1019 02:06:44.498000 736893 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     if dead_neuron_mask is None or (num_dead := int(dead_neuron_mask.sum())) == 0:\nW1019 02:06:44.498000 736893 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:06:44.498000 736893 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0] \nW1019 02:06:44.498000 736893 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0] \n"
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "triton",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/triton_n16k-k128_dead0.nsys-rep",
+      "launches": 122.0,
+      "busy_ms": 31.5587983,
+      "span_ms": 31.8647671,
+      "idle_fraction": 0.009602103760551262,
+      "kernels": [
+        {
+          "name": "scatter_add_kernel",
+          "ms": 8.4155095,
+          "calls": 2.0,
+          "share": 0.26666127841756254
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 6.707662099999999,
+          "calls": 1.0,
+          "share": 0.2125449149310606
+        },
+        {
+          "name": "sparse_dot_kernel",
+          "ms": 2.1085935,
+          "calls": 2.0,
+          "share": 0.06681475891304771
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 2.1073165,
+          "calls": 4.0,
+          "share": 0.06677429476140731
+        },
+        {
+          "name": "sparse_decode_kernel",
+          "ms": 1.9939892,
+          "calls": 2.0,
+          "share": 0.06318330568372751
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.1162737,
+          "calls": 2.0,
+          "share": 0.035371235919334734
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.0374301,
+          "calls": 3.0,
+          "share": 0.032872927864303375
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 1.0314744,
+          "calls": 1.0,
+          "share": 0.03268421028566224
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 3)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 0.689096,
+          "calls": 2.0,
+          "share": 0.02183530543366729
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::FillFunctor<float>, std::array<char *, (unsigned long)1>, (bool)0>(int, T2, T3)",
+          "ms": 0.6340235,
+          "calls": 9.0,
+          "share": 0.020090229481266403
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "dense",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/dense_n16k-k128_dead30.nsys-rep",
+      "launches": 163.0,
+      "busy_ms": 90.0021828,
+      "span_ms": 90.2295098,
+      "idle_fraction": 0.002519430732848771,
+      "kernels": [
+        {
+          "name": "volta_sgemm_128x128_tn",
+          "ms": 19.6525899,
+          "calls": 3.0,
+          "share": 0.21835681411940155
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 19.177713100000002,
+          "calls": 3.0,
+          "share": 0.21308053319791262
+        },
+        {
+          "name": "volta_sgemm_128x64_nt",
+          "ms": 12.0734759,
+          "calls": 2.0,
+          "share": 0.13414647872295826
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 6.2852419,
+          "calls": 10.0,
+          "share": 0.06983432739589067
+        },
+        {
+          "name": "volta_sgemm_128x128_nt",
+          "ms": 6.047777900000001,
+          "calls": 1.0,
+          "share": 0.06719590249760031
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 4.4596165999999995,
+          "calls": 8.0,
+          "share": 0.04955009380061391
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 4.2859441,
+          "calls": 7.0,
+          "share": 0.04762044615655699
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::CUDAFunctor_add<float>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 2.4308943,
+          "calls": 9.0,
+          "share": 0.02700928160155689
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 1.9657653,
+          "calls": 2.0,
+          "share": 0.021841306942168962
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::<unnamed>::where_kernel_impl(at::TensorIterator &)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 3)]::operator ()() const::[lambda(bool, unsigned int, unsigned int) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.9298168,
+          "calls": 2.0,
+          "share": 0.021441888851611274
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "compiled",
+      "status": "failed",
+      "exit_code": 139,
+      "error": "e-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/sae.py\", line 1085, in training_forward_pass\nW1019 02:07:50.353000 737277 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     aux_losses = self.calculate_aux_loss(\nW1019 02:07:50.353000 737277 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                  ^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:07:50.353000 737277 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/topk_sae.py\", line 441, in calculate_aux_loss\nW1019 02:07:50.353000 737277 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     topk_loss = self.calculate_topk_aux_loss(\nW1019 02:07:50.353000 737277 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:07:50.353000 737277 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]   File \"/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/.venv/lib/python3.12/site-packages/sae_lens/saes/topk_sae.py\", line 498, in calculate_topk_aux_loss\nW1019 02:07:50.353000 737277 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]     if dead_neuron_mask is None or (num_dead := int(dead_neuron_mask.sum())) == 0:\nW1019 02:07:50.353000 737277 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0]                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nW1019 02:07:50.353000 737277 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0] \nW1019 02:07:50.353000 737277 .venv/lib/python3.12/site-packages/torch/_dynamo/variables/tensor.py:1841] [0/0] \n"
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "triton",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/triton_n16k-k128_dead30.nsys-rep",
+      "launches": 202.0,
+      "busy_ms": 59.203109,
+      "span_ms": 59.464780399999995,
+      "idle_fraction": 0.0044004433925396436,
+      "kernels": [
+        {
+          "name": "scatter_add_kernel",
+          "ms": 20.861158399999997,
+          "calls": 4.0,
+          "share": 0.35236592726912364
+        },
+        {
+          "name": "sparse_dot_kernel",
+          "ms": 5.9605507,
+          "calls": 4.0,
+          "share": 0.10067969065611064
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 5.9202439,
+          "calls": 1.0,
+          "share": 0.09999886830267647
+        },
+        {
+          "name": "sparse_decode_kernel",
+          "ms": 5.775483599999999,
+          "calls": 4.0,
+          "share": 0.09755372137635542
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 4.3682832000000005,
+          "calls": 8.0,
+          "share": 0.07378469262484172
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 1.8766048999999998,
+          "calls": 2.0,
+          "share": 0.0316977424276823
+        },
+        {
+          "name": "void <unnamed>::indexing_backward_kernel_stride_1<float>(const long *, const long *, const T1 *, T1 *, long, long, long, long, bool)",
+          "ms": 1.6144241000000001,
+          "calls": 4.0,
+          "share": 0.027269245268859106
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.1652375,
+          "calls": 3.0,
+          "share": 0.01968203223921906
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::<unnamed>::masked_fill_kernel(at::TensorIterator &, const c10::Scalar &)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float, bool) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.1247056000000002,
+          "calls": 2.0,
+          "share": 0.018997407720597916
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 1.0437432,
+          "calls": 3.0,
+          "share": 0.017629871431245274
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "dense",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/dense_n64k-k64_dead0.nsys-rep",
+      "launches": 131.0,
+      "busy_ms": 241.8481811,
+      "span_ms": 242.7629971,
+      "idle_fraction": 0.0037683502466530072,
+      "kernels": [
+        {
+          "name": "volta_sgemm_128x128_tn",
+          "ms": 69.7233251,
+          "calls": 2.0,
+          "share": 0.2882937749743531
+        },
+        {
+          "name": "volta_sgemm_128x128_nt",
+          "ms": 48.2501944,
+          "calls": 2.0,
+          "share": 0.1995061289299066
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 27.9599291,
+          "calls": 1.0,
+          "share": 0.11560942477561598
+        },
+        {
+          "name": "volta_sgemm_128x128_nn",
+          "ms": 23.6477677,
+          "calls": 1.0,
+          "share": 0.0977793903284394
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 16.5788769,
+          "calls": 6.0,
+          "share": 0.06855076116179235
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 11.3982069,
+          "calls": 4.0,
+          "share": 0.047129595302960084
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 8.1028542,
+          "calls": 4.0,
+          "share": 0.03350388728641962
+        },
+        {
+          "name": "void at::native::reduce_kernel<(int)128, (int)4, at::native::ReduceOp<float, at::native::func_wrapper_t<float, at::native::sum_functor<float, float, float>::operator ()(at::TensorIterator &)::[lambda(float, float) (instance 1)]>, unsigned int, float, (int)4, (int)4>>(T3)",
+          "ms": 5.4639453,
+          "calls": 5.0,
+          "share": 0.022592459761939472
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 3.9306378,
+          "calls": 3.0,
+          "share": 0.016252500978598428
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 3.8319342,
+          "calls": 1.0,
+          "share": 0.015844378827126932
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "compiled",
+      "status": "oom"
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "triton",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/triton_n64k-k64_dead0.nsys-rep",
+      "launches": 149.0,
+      "busy_ms": 84.766025,
+      "span_ms": 85.0025455,
+      "idle_fraction": 0.002782510789632764,
+      "kernels": [
+        {
+          "name": "volta_sgemm_128x128_nn",
+          "ms": 23.1214689,
+          "calls": 1.0,
+          "share": 0.272768115527418
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 3)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 12.129546699999999,
+          "calls": 2.0,
+          "share": 0.1430944378953714
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 8.0813642,
+          "calls": 4.0,
+          "share": 0.0953373028875661
+        },
+        {
+          "name": "scatter_add_kernel",
+          "ms": 5.2573168,
+          "calls": 2.0,
+          "share": 0.06202150920725609
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 4.4628166,
+          "calls": 2.0,
+          "share": 0.052648647851541934
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 3.9420681,
+          "calls": 3.0,
+          "share": 0.04650528439902661
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 3.771135,
+          "calls": 1.0,
+          "share": 0.04448875596089353
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::FillFunctor<float>, std::array<char *, (unsigned long)1>, (bool)0>(int, T2, T3)",
+          "ms": 2.4581935,
+          "calls": 9.0,
+          "share": 0.028999749604868223
+        },
+        {
+          "name": "void at::native::<unnamed>::multi_tensor_apply_kernel<at::native::<unnamed>::TensorListScalarListMetadata<float, (int)3>, at::native::<unnamed>::PointwiseOpScalarListFunctor<float, (int)3, (int)3, (int)0>, std::divides<float>>(T1, T2, T3...)",
+          "ms": 2.404495,
+          "calls": 5.0,
+          "share": 0.02836625876935954
+        },
+        {
+          "name": "sparse_dot_kernel",
+          "ms": 2.2062341,
+          "calls": 2.0,
+          "share": 0.026027339373292543
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "dense",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/dense_n64k-k64_dead30.nsys-rep",
+      "launches": 190.0,
+      "busy_ms": 374.35832189999996,
+      "span_ms": 374.6575765,
+      "idle_fraction": 0.0007987416210706311,
+      "kernels": [
+        {
+          "name": "volta_sgemm_128x128_tn",
+          "ms": 98.4669937,
+          "calls": 3.0,
+          "share": 0.2630287292673111
+        },
+        {
+          "name": "volta_sgemm_128x128_nt",
+          "ms": 72.468231,
+          "calls": 3.0,
+          "share": 0.19357985854888513
+        },
+        {
+          "name": "volta_sgemm_128x64_nn",
+          "ms": 55.4312416,
+          "calls": 2.0,
+          "share": 0.14807001302566744
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 24.9127066,
+          "calls": 10.0,
+          "share": 0.06654775690188817
+        },
+        {
+          "name": "volta_sgemm_128x128_nn",
+          "ms": 23.6985616,
+          "calls": 1.0,
+          "share": 0.06330448720819527
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 17.773410300000002,
+          "calls": 8.0,
+          "share": 0.04747700067089119
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 17.0828263,
+          "calls": 7.0,
+          "share": 0.04563228677086342
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<(int)4, at::native::CUDAFunctor_add<float>, std::array<char *, (unsigned long)3>, (bool)0>(int, T2, T3)",
+          "ms": 9.350042199999999,
+          "calls": 9.0,
+          "share": 0.024976183653525455
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::<unnamed>::where_kernel_impl(at::TensorIterator &)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 3)]::operator ()() const::[lambda(bool, unsigned int, unsigned int) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 7.7841752,
+          "calls": 2.0,
+          "share": 0.020793380952485778
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 7.757964,
+          "calls": 2.0,
+          "share": 0.020723364611278328
+        }
+      ]
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "compiled",
+      "status": "oom"
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "triton",
+      "status": "ok",
+      "report": "/home2/vedant.kulkarni/courses/paia/project/fused-sae-kernels/scratch/trace/triton_n64k-k64_dead30.nsys-rep",
+      "launches": 229.0,
+      "busy_ms": 141.765643,
+      "span_ms": 142.0670523,
+      "idle_fraction": 0.00212159888672514,
+      "kernels": [
+        {
+          "name": "scatter_add_kernel",
+          "ms": 26.5294102,
+          "calls": 4.0,
+          "share": 0.18713568138649786
+        },
+        {
+          "name": "volta_sgemm_128x128_nn",
+          "ms": 23.0474858,
+          "calls": 1.0,
+          "share": 0.16257455129660717
+        },
+        {
+          "name": "void at::native::mbtopk::computeBlockDigitCounts<float, unsigned int, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, unsigned int, unsigned int *, unsigned int, T2, int, int, unsigned int, T3, T3 *, short *)",
+          "ms": 17.4183547,
+          "calls": 8.0,
+          "share": 0.12286725000076358
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 3)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 12.0510097,
+          "calls": 2.0,
+          "share": 0.08500656044003553
+        },
+        {
+          "name": "sparse_decode_kernel",
+          "ms": 7.5556173,
+          "calls": 4.0,
+          "share": 0.05329653320868442
+        },
+        {
+          "name": "void at::native::mbtopk::gatherTopK<float, unsigned int, (int)2>(at::cuda::detail::TensorInfo<const T1, T2>, T2, T2, bool, unsigned int, T2, at::cuda::detail::TensorInfo<T1, T2>, T2, at::cuda::detail::TensorInfo<long, T2>, T2, unsigned int, unsigned int, T1 *, unsigned int *, unsigned int *, unsigned int)",
+          "ms": 7.5115185,
+          "calls": 2.0,
+          "share": 0.05298546489151818
+        },
+        {
+          "name": "sparse_dot_kernel",
+          "ms": 6.2539397,
+          "calls": 4.0,
+          "share": 0.04411463573018182
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 4.5188549,
+          "calls": 3.0,
+          "share": 0.03187552924935416
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::<unnamed>::masked_fill_kernel(at::TensorIterator &, const c10::Scalar &)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float, bool) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 4.4622820999999995,
+          "calls": 2.0,
+          "share": 0.0314764706424673
+        },
+        {
+          "name": "void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::CUDAFunctor_add<float>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)",
+          "ms": 3.9467596,
+          "calls": 3.0,
+          "share": 0.027840028913070285
+        }
+      ]
+    }
+  ]
+}

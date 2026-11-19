@@ -1,0 +1,182 @@
+{
+  "benchmark": "step",
+  "environment": {
+    "timestamp": "2026-11-18T05:59:14+00:00",
+    "hostname": "gnode043",
+    "slurm_job_id": "89618",
+    "git_commit": "cb4eccf454b2f93cbe4a4982ac79398904c2614a",
+    "git_dirty": true,
+    "gpu": "NVIDIA GeForce RTX 2080 Ti",
+    "compute_capability": "7.5",
+    "gpu_memory_gib": 10.57,
+    "peak_bandwidth_gbs": 616.0,
+    "driver": "570.211.01",
+    "cuda_runtime": "12.6",
+    "nvcc": "12.6",
+    "python": "3.12.13",
+    "torch": "2.14.1+cu126",
+    "triton": "3.8.0",
+    "sae_lens": "6.54.5"
+  },
+  "protocol": {
+    "warmup": 3,
+    "repetitions": 10
+  },
+  "parameters": {
+    "implementations": [
+      "cuda",
+      "cuda-chunk",
+      "cuda-separate"
+    ],
+    "dead_fractions": [
+      0.0,
+      0.3
+    ],
+    "data": "trained",
+    "learning_rate": 0.0002,
+    "energy": {
+      "windows": 3,
+      "duration": 1.0
+    }
+  },
+  "records": [
+    {
+      "shape": {
+        "name": "d640-n20k-k32",
+        "d_in": 640,
+        "d_sae": 20480,
+        "k": 32,
+        "batch": 4096,
+        "base_model": "Gemma 3 270M"
+      },
+      "data": "trained",
+      "dead_fraction": 0.681396484375,
+      "implementation": "cuda",
+      "ideal_speedup": 5.953488372093023,
+      "status": "ok",
+      "timing": {
+        "median_ms": 41.31011199951172,
+        "iqr_ms": 6.335214614868164,
+        "cv": 0.07185911263518481,
+        "samples_ms": [
+          47.79420852661133,
+          47.5643196105957,
+          47.620094299316406,
+          45.70707321166992,
+          41.250816345214844,
+          40.888702392578125,
+          41.21974563598633,
+          41.299678802490234,
+          41.278175354003906,
+          41.3205451965332
+        ]
+      },
+      "peak_memory_bytes": 786277376,
+      "energy": {
+        "median_j": 10.541719999313354,
+        "dynamic_j": 6.949042002806468,
+        "cv": 0.048530622957849746,
+        "seconds": 0.04361184042568008,
+        "idle_watts": 82.3785,
+        "source": "counter",
+        "samples_j": [
+          9.696679999828339,
+          10.577400000095368,
+          10.541719999313354
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "d640-n20k-k32",
+        "d_in": 640,
+        "d_sae": 20480,
+        "k": 32,
+        "batch": 4096,
+        "base_model": "Gemma 3 270M"
+      },
+      "data": "trained",
+      "dead_fraction": 0.681396484375,
+      "implementation": "cuda-chunk",
+      "ideal_speedup": 5.953488372093023,
+      "status": "ok",
+      "timing": {
+        "median_ms": 41.643184661865234,
+        "iqr_ms": 0.13256072998046875,
+        "cv": 0.0020065547134791154,
+        "samples_ms": [
+          41.594879150390625,
+          41.56051254272461,
+          41.67273712158203,
+          41.621761322021484,
+          41.70751953125,
+          41.563934326171875,
+          41.81702423095703,
+          41.664608001708984,
+          41.61827087402344,
+          41.756256103515625
+        ]
+      },
+      "peak_memory_bytes": 786277376,
+      "energy": {
+        "median_j": 10.626319999694823,
+        "dynamic_j": 7.053692259549721,
+        "cv": 0.05223114771364602,
+        "seconds": 0.043368448565403624,
+        "idle_watts": 82.3785,
+        "source": "counter",
+        "samples_j": [
+          9.696600000858307,
+          10.626319999694823,
+          10.633880000114441
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "d640-n20k-k32",
+        "d_in": 640,
+        "d_sae": 20480,
+        "k": 32,
+        "batch": 4096,
+        "base_model": "Gemma 3 270M"
+      },
+      "data": "trained",
+      "dead_fraction": 0.681396484375,
+      "implementation": "cuda-separate",
+      "ideal_speedup": 5.953488372093023,
+      "status": "ok",
+      "timing": {
+        "median_ms": 50.00147247314453,
+        "iqr_ms": 0.2805051803588867,
+        "cv": 0.0036943285972739623,
+        "samples_ms": [
+          50.09247970581055,
+          49.83500671386719,
+          49.80739212036133,
+          50.1569938659668,
+          49.90156936645508,
+          49.97772979736328,
+          50.03657531738281,
+          50.24675369262695,
+          49.61891174316406,
+          50.02521514892578
+        ]
+      },
+      "peak_memory_bytes": 1261650432,
+      "energy": {
+        "median_j": 12.065899999439717,
+        "dynamic_j": 7.938015673802619,
+        "cv": 0.051908217955453514,
+        "seconds": 0.05010875805746764,
+        "idle_watts": 82.3785,
+        "source": "counter",
+        "samples_j": [
+          12.109600000083447,
+          12.065899999439717,
+          11.033250001072883
+        ]
+      }
+    }
+  ]
+}

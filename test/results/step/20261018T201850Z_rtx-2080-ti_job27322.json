@@ -1,0 +1,1087 @@
+{
+  "benchmark": "step",
+  "environment": {
+    "timestamp": "2026-10-18T20:18:50+00:00",
+    "hostname": "gnode046",
+    "slurm_job_id": "27322",
+    "git_commit": "cb4eccf454b2f93cbe4a4982ac79398904c2614a",
+    "git_dirty": true,
+    "gpu": "NVIDIA GeForce RTX 2080 Ti",
+    "compute_capability": "7.5",
+    "gpu_memory_gib": 10.57,
+    "peak_bandwidth_gbs": 616.0,
+    "driver": "570.211.01",
+    "cuda_runtime": "12.6",
+    "nvcc": "12.6",
+    "python": "3.12.13",
+    "torch": "2.14.1+cu126",
+    "triton": "3.8.0",
+    "sae_lens": "6.54.5"
+  },
+  "protocol": {
+    "warmup": 3,
+    "repetitions": 10
+  },
+  "parameters": {
+    "implementations": [
+      "dense",
+      "compiled",
+      "torchsparse",
+      "triton"
+    ],
+    "dead_fractions": [
+      0.0,
+      0.3
+    ],
+    "learning_rate": 0.0002,
+    "energy": {
+      "windows": 3,
+      "duration": 1.0
+    }
+  },
+  "records": [
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "dense",
+      "ideal_speedup": 5.941972920696325,
+      "status": "ok",
+      "timing": {
+        "median_ms": 57.67801475524902,
+        "iqr_ms": 2.049471855163574,
+        "cv": 0.05389199612918214,
+        "samples_ms": [
+          65.70796966552734,
+          64.31817626953125,
+          56.895263671875,
+          57.15439987182617,
+          57.72943878173828,
+          57.550209045410156,
+          57.88079833984375,
+          57.89491271972656,
+          57.626590728759766,
+          57.61225509643555
+        ]
+      },
+      "peak_memory_bytes": 1996780032,
+      "energy": {
+        "median_j": 13.98361111111112,
+        "dynamic_j": 10.512325735102236,
+        "cv": 0.04481538234204572,
+        "seconds": 0.05782295364231147,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          13.98361111111112,
+          15.029722222222214,
+          13.866222222222227
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "compiled",
+      "ideal_speedup": 5.941972920696325,
+      "status": "ok",
+      "timing": {
+        "median_ms": 59.51176071166992,
+        "iqr_ms": 0.4439373016357422,
+        "cv": 0.004674065134310167,
+        "samples_ms": [
+          59.60617446899414,
+          59.57145690917969,
+          59.242496490478516,
+          59.411006927490234,
+          59.452064514160156,
+          59.98739242553711,
+          60.107872009277344,
+          59.451358795166016,
+          59.8078727722168,
+          59.40224075317383
+        ]
+      },
+      "peak_memory_bytes": 809721856,
+      "energy": {
+        "median_j": 14.705000000000007,
+        "dynamic_j": 11.113912436190425,
+        "cv": 0.06356968648399923,
+        "seconds": 0.05981855918927228,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          14.31099999999999,
+          16.1294117647059,
+          14.705000000000007
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "torchsparse",
+      "ideal_speedup": 5.941972920696325,
+      "status": "unsupported",
+      "error": "Could not run 'aten::view' with arguments from the 'SparseCUDA' backend"
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "triton",
+      "ideal_speedup": 5.941972920696325,
+      "status": "ok",
+      "timing": {
+        "median_ms": 21.132304191589355,
+        "iqr_ms": 0.0952305793762207,
+        "cv": 0.002543269734422787,
+        "samples_ms": [
+          21.23561668395996,
+          21.181791305541992,
+          21.170175552368164,
+          21.096736907958984,
+          21.117631912231445,
+          21.133312225341797,
+          21.131296157836914,
+          21.078208923339844,
+          21.077632904052734,
+          21.203968048095703
+        ]
+      },
+      "peak_memory_bytes": 1089190400,
+      "energy": {
+        "median_j": 5.171041666666667,
+        "dynamic_j": 3.895177082697949,
+        "cv": 0.012614260882446519,
+        "seconds": 0.021252720736406952,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          5.084812499999998,
+          5.212270833333339,
+          5.171041666666667
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "dense",
+      "ideal_speedup": 5.941972920696325,
+      "status": "ok",
+      "timing": {
+        "median_ms": 91.20711898803711,
+        "iqr_ms": 1.3254070281982422,
+        "cv": 0.007415389102728603,
+        "samples_ms": [
+          90.73894500732422,
+          92.00224304199219,
+          90.61827087402344,
+          92.22236633300781,
+          90.71875,
+          91.95584106445312,
+          90.64995574951172,
+          91.68678283691406,
+          90.57762908935547,
+          91.67529296875
+        ]
+      },
+      "peak_memory_bytes": 2628284928,
+      "energy": {
+        "median_j": 22.44772727272729,
+        "dynamic_j": 16.971864721994482,
+        "cv": 0.011462992092843247,
+        "seconds": 0.09121420803112966,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          22.596818181818147,
+          22.097090909090927,
+          22.44772727272729
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "compiled",
+      "ideal_speedup": 5.941972920696325,
+      "status": "ok",
+      "timing": {
+        "median_ms": 90.6083984375,
+        "iqr_ms": 0.4875755310058594,
+        "cv": 0.003554599975004313,
+        "samples_ms": [
+          90.65267181396484,
+          90.99468994140625,
+          90.56896209716797,
+          90.3115234375,
+          90.38233947753906,
+          90.44329833984375,
+          90.62322998046875,
+          90.59356689453125,
+          90.8892822265625,
+          91.3787841796875
+        ]
+      },
+      "peak_memory_bytes": 541286400,
+      "energy": {
+        "median_j": 22.727166666666715,
+        "dynamic_j": 17.266053115362546,
+        "cv": 0.05250887471717266,
+        "seconds": 0.0909685264988285,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          22.727166666666715,
+          22.799500000000005,
+          20.754916666666684
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "torchsparse",
+      "ideal_speedup": 5.941972920696325,
+      "status": "unsupported",
+      "error": "Could not run 'aten::view' with arguments from the 'SparseCUDA' backend"
+    },
+    {
+      "shape": {
+        "name": "n16k-k32",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 32,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "triton",
+      "ideal_speedup": 5.941972920696325,
+      "status": "ok",
+      "timing": {
+        "median_ms": 51.097328186035156,
+        "iqr_ms": 0.3339347839355469,
+        "cv": 0.0032278711018544834,
+        "samples_ms": [
+          51.117889404296875,
+          51.391265869140625,
+          50.967105865478516,
+          51.311038970947266,
+          51.0918083190918,
+          51.41484832763672,
+          50.9931526184082,
+          50.998497009277344,
+          51.102848052978516,
+          51.09145736694336
+        ]
+      },
+      "peak_memory_bytes": 1114339840,
+      "energy": {
+        "median_j": 12.300999999999977,
+        "dynamic_j": 9.223761431051628,
+        "cv": 0.0033767516798764797,
+        "seconds": 0.051259116968140006,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          12.278999999999996,
+          12.359450000000015,
+          12.300999999999977
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "dense",
+      "ideal_speedup": 5.885057471264368,
+      "status": "ok",
+      "timing": {
+        "median_ms": 59.21987342834473,
+        "iqr_ms": 0.31125450134277344,
+        "cv": 0.0036160829797959207,
+        "samples_ms": [
+          59.20377731323242,
+          59.278560638427734,
+          59.09040069580078,
+          59.14009475708008,
+          58.79808044433594,
+          58.86707305908203,
+          59.23596954345703,
+          59.45232009887695,
+          59.40275192260742,
+          59.326847076416016
+        ]
+      },
+      "peak_memory_bytes": 2082307072,
+      "energy": {
+        "median_j": 14.506176470588263,
+        "dynamic_j": 10.945287266386181,
+        "cv": 0.0023486234010319253,
+        "seconds": 0.05931552986194398,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          14.506176470588263,
+          14.485823529411766,
+          14.552352941176437
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "compiled",
+      "ideal_speedup": 5.885057471264368,
+      "status": "ok",
+      "timing": {
+        "median_ms": 58.80630302429199,
+        "iqr_ms": 0.43187999725341797,
+        "cv": 0.0046551462327393866,
+        "samples_ms": [
+          58.707489013671875,
+          59.13945770263672,
+          58.773502349853516,
+          58.72230529785156,
+          58.56467056274414,
+          58.83910369873047,
+          59.078495025634766,
+          59.18355178833008,
+          59.4400634765625,
+          58.76067352294922
+        ]
+      },
+      "peak_memory_bytes": 809721856,
+      "energy": {
+        "median_j": 15.07655555555559,
+        "dynamic_j": 11.520420598839328,
+        "cv": 0.05940635178912314,
+        "seconds": 0.05923633596049277,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          13.605222222222235,
+          15.07655555555559,
+          15.137888888888888
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "torchsparse",
+      "ideal_speedup": 5.885057471264368,
+      "status": "unsupported",
+      "error": "Could not run 'aten::view' with arguments from the 'SparseCUDA' backend"
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "triton",
+      "ideal_speedup": 5.885057471264368,
+      "status": "ok",
+      "timing": {
+        "median_ms": 24.880191802978516,
+        "iqr_ms": 0.19035959243774414,
+        "cv": 0.0053866476797463725,
+        "samples_ms": [
+          24.91097640991211,
+          24.65996742248535,
+          24.75481605529785,
+          24.8668155670166,
+          24.893856048583984,
+          24.74006462097168,
+          24.549503326416016,
+          24.89356803894043,
+          24.96892738342285,
+          24.910207748413086
+        ]
+      },
+      "peak_memory_bytes": 1089190400,
+      "energy": {
+        "median_j": 6.034024390243913,
+        "dynamic_j": 4.541198611349906,
+        "cv": 0.014566080767444547,
+        "seconds": 0.024866752934119687,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          6.086512195121963,
+          6.034024390243913,
+          5.915560975609767
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "dense",
+      "ideal_speedup": 5.885057471264368,
+      "status": "ok",
+      "timing": {
+        "median_ms": 93.42691040039062,
+        "iqr_ms": 0.9128990173339844,
+        "cv": 0.006152235892624467,
+        "samples_ms": [
+          94.12655639648438,
+          92.6437759399414,
+          93.46463775634766,
+          93.7861099243164,
+          93.10173034667969,
+          94.2059555053711,
+          92.49177551269531,
+          93.3891830444336,
+          93.60588836669922,
+          93.06317138671875
+        ]
+      },
+      "peak_memory_bytes": 2629857792,
+      "energy": {
+        "median_j": 22.376363636363582,
+        "dynamic_j": 16.766690464923506,
+        "cv": 0.05776374340689165,
+        "seconds": 0.0934431591198187,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          22.253000000000114,
+          22.376363636363582,
+          24.621727272727266
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "compiled",
+      "ideal_speedup": 5.885057471264368,
+      "status": "ok",
+      "timing": {
+        "median_ms": 90.01196670532227,
+        "iqr_ms": 0.4106864929199219,
+        "cv": 0.003316441344011167,
+        "samples_ms": [
+          89.9485092163086,
+          89.97945404052734,
+          89.58255767822266,
+          89.45187377929688,
+          90.14681243896484,
+          90.04447937011719,
+          89.92192077636719,
+          90.2557144165039,
+          90.4110107421875,
+          90.2451171875
+        ]
+      },
+      "peak_memory_bytes": 541286400,
+      "energy": {
+        "median_j": 22.739499999999982,
+        "dynamic_j": 17.322337295586436,
+        "cv": 0.00683097489664792,
+        "seconds": 0.09023641504528415,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          22.9059166666666,
+          22.595416666666704,
+          22.739499999999982
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "torchsparse",
+      "ideal_speedup": 5.885057471264368,
+      "status": "unsupported",
+      "error": "Could not run 'aten::view' with arguments from the 'SparseCUDA' backend"
+    },
+    {
+      "shape": {
+        "name": "n16k-k64",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "triton",
+      "ideal_speedup": 5.885057471264368,
+      "status": "ok",
+      "timing": {
+        "median_ms": 54.981632232666016,
+        "iqr_ms": 1.6745128631591797,
+        "cv": 0.028682991202470656,
+        "samples_ms": [
+          54.935550689697266,
+          54.776031494140625,
+          54.83292770385742,
+          55.004737854003906,
+          56.07526397705078,
+          54.958526611328125,
+          54.81039810180664,
+          57.78144073486328,
+          55.142398834228516,
+          59.48198318481445
+        ]
+      },
+      "peak_memory_bytes": 1118534144,
+      "energy": {
+        "median_j": 12.833894736842156,
+        "dynamic_j": 9.50103012039955,
+        "cv": 0.05999872602897831,
+        "seconds": 0.055517209142348485,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          12.833894736842156,
+          14.200842105263195,
+          12.80784210526307
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "dense",
+      "ideal_speedup": 5.774436090225564,
+      "status": "ok",
+      "timing": {
+        "median_ms": 60.213775634765625,
+        "iqr_ms": 0.23581504821777344,
+        "cv": 0.0021378359328640645,
+        "samples_ms": [
+          60.214271545410156,
+          60.213279724121094,
+          60.202720642089844,
+          60.36163330078125,
+          60.425758361816406,
+          60.49590301513672,
+          60.45286560058594,
+          60.17871856689453,
+          60.20710372924805,
+          60.15382385253906
+        ]
+      },
+      "peak_memory_bytes": 2085452800,
+      "energy": {
+        "median_j": 14.502235294117675,
+        "dynamic_j": 10.88930728673101,
+        "cv": 0.05961723872020696,
+        "seconds": 0.06018236648820925,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          14.502235294117675,
+          16.023352941176412,
+          14.449705882352967
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "compiled",
+      "ideal_speedup": 5.774436090225564,
+      "status": "ok",
+      "timing": {
+        "median_ms": 59.128944396972656,
+        "iqr_ms": 0.1820240020751953,
+        "cv": 0.002462576763253436,
+        "samples_ms": [
+          59.11955261230469,
+          59.12812805175781,
+          58.938751220703125,
+          59.11347198486328,
+          59.437374114990234,
+          59.031455993652344,
+          59.1297607421875,
+          59.34080123901367,
+          59.253055572509766,
+          59.21177673339844
+        ]
+      },
+      "peak_memory_bytes": 809721856,
+      "energy": {
+        "median_j": 14.628705882353055,
+        "dynamic_j": 11.060788018162064,
+        "cv": 0.012335862769180762,
+        "seconds": 0.05943260980112588,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          14.645000000000008,
+          14.628705882353055,
+          14.326647058823523
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "torchsparse",
+      "ideal_speedup": 5.774436090225564,
+      "status": "unsupported",
+      "error": "Could not run 'aten::view' with arguments from the 'SparseCUDA' backend"
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "triton",
+      "ideal_speedup": 5.774436090225564,
+      "status": "ok",
+      "timing": {
+        "median_ms": 30.58009624481201,
+        "iqr_ms": 0.24688053131103516,
+        "cv": 0.004200730647184169,
+        "samples_ms": [
+          30.61347198486328,
+          30.445920944213867,
+          30.719711303710938,
+          30.491455078125,
+          30.74937629699707,
+          30.546720504760742,
+          30.738208770751953,
+          30.52351951599121,
+          30.79782485961914,
+          30.49500846862793
+        ]
+      },
+      "peak_memory_bytes": 1089190400,
+      "energy": {
+        "median_j": 7.4990606060606355,
+        "dynamic_j": 5.6535237132089335,
+        "cv": 0.0017329931133083965,
+        "seconds": 0.03074204009214435,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          7.497424242424269,
+          7.5207272727273065,
+          7.4990606060606355
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "dense",
+      "ideal_speedup": 5.774436090225564,
+      "status": "ok",
+      "timing": {
+        "median_ms": 93.93502426147461,
+        "iqr_ms": 0.9887542724609375,
+        "cv": 0.005678086175025024,
+        "samples_ms": [
+          94.046142578125,
+          94.22124481201172,
+          92.83798217773438,
+          93.55878448486328,
+          93.9176025390625,
+          93.25977325439453,
+          94.14771270751953,
+          92.93004608154297,
+          93.95244598388672,
+          94.24486541748047
+        ]
+      },
+      "peak_memory_bytes": 2633003520,
+      "energy": {
+        "median_j": 22.359818181818397,
+        "dynamic_j": 16.757600208080696,
+        "cv": 0.003661994388379145,
+        "seconds": 0.09331897412652546,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          22.359818181818397,
+          22.47836363636353,
+          22.320999999999913
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "compiled",
+      "ideal_speedup": 5.774436090225564,
+      "status": "ok",
+      "timing": {
+        "median_ms": 90.28814315795898,
+        "iqr_ms": 0.45097923278808594,
+        "cv": 0.00237723363000243,
+        "samples_ms": [
+          90.59292602539062,
+          90.08755493164062,
+          90.18310546875,
+          90.31475067138672,
+          90.26153564453125,
+          90.5101089477539,
+          90.02803039550781,
+          90.5868148803711,
+          90.0505599975586,
+          90.37635040283203
+        ]
+      },
+      "peak_memory_bytes": 541286400,
+      "energy": {
+        "median_j": 22.66916666666687,
+        "dynamic_j": 17.23711988143983,
+        "cv": 0.0603554328314057,
+        "seconds": 0.09048434669643433,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          22.66916666666687,
+          22.741500000000087,
+          20.412499999999756
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "torchsparse",
+      "ideal_speedup": 5.774436090225564,
+      "status": "unsupported",
+      "error": "Could not run 'aten::view' with arguments from the 'SparseCUDA' backend"
+    },
+    {
+      "shape": {
+        "name": "n16k-k128",
+        "d_in": 640,
+        "d_sae": 16384,
+        "k": 128,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "triton",
+      "ideal_speedup": 5.774436090225564,
+      "status": "ok",
+      "timing": {
+        "median_ms": 64.83622360229492,
+        "iqr_ms": 3.2177019119262695,
+        "cv": 0.02479168677859697,
+        "samples_ms": [
+          67.03324890136719,
+          64.83881378173828,
+          62.689247131347656,
+          64.83363342285156,
+          62.65884780883789,
+          65.24082946777344,
+          65.91785430908203,
+          63.521217346191406,
+          65.89318084716797,
+          62.43894577026367
+        ]
+      },
+      "peak_memory_bytes": 1126922752,
+      "energy": {
+        "median_j": 14.6712500000001,
+        "dynamic_j": 10.873619551070803,
+        "cv": 0.005182891955460906,
+        "seconds": 0.06325904833890188,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          14.54056249999985,
+          14.6712500000001,
+          14.6724999999999
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "dense",
+      "ideal_speedup": 5.970845481049563,
+      "status": "ok",
+      "timing": {
+        "median_ms": 248.04857635498047,
+        "iqr_ms": 3.4672584533691406,
+        "cv": 0.009636716889371745,
+        "samples_ms": [
+          246.49728393554688,
+          249.7454071044922,
+          247.1363525390625,
+          248.96080017089844,
+          246.2064666748047,
+          244.96701049804688,
+          252.92247009277344,
+          246.7123565673828,
+          250.3311309814453,
+          249.2437744140625
+        ]
+      },
+      "peak_memory_bytes": 7888847360,
+      "energy": {
+        "median_j": 58.79460000000036,
+        "dynamic_j": 43.9329116371204,
+        "cv": 0.04648868081201674,
+        "seconds": 0.24755864879116415,
+        "idle_watts": 60.033,
+        "source": "counter",
+        "samples_j": [
+          62.73459999999977,
+          58.79460000000036,
+          57.385599999999975
+        ]
+      }
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "compiled",
+      "ideal_speedup": 5.970845481049563,
+      "status": "oom"
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "torchsparse",
+      "ideal_speedup": 5.970845481049563,
+      "status": "oom"
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.0,
+      "implementation": "triton",
+      "ideal_speedup": 5.970845481049563,
+      "status": "oom"
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "dense",
+      "ideal_speedup": 5.970845481049563,
+      "status": "oom"
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "compiled",
+      "ideal_speedup": 5.970845481049563,
+      "status": "oom"
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "torchsparse",
+      "ideal_speedup": 5.970845481049563,
+      "status": "oom"
+    },
+    {
+      "shape": {
+        "name": "n64k-k64",
+        "d_in": 640,
+        "d_sae": 65536,
+        "k": 64,
+        "batch": 4096,
+        "base_model": null
+      },
+      "dead_fraction": 0.3,
+      "implementation": "triton",
+      "ideal_speedup": 5.970845481049563,
+      "status": "oom"
+    }
+  ]
+}
