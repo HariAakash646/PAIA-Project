@@ -37,20 +37,21 @@ second check for one implementation.
 
 Each benchmark writes one result file to `test/results/<command>/`.
 
-| Command         | Measures                                                           |
-| --------------- | ------------------------------------------------------------------ |
-| `fsae kernels`  | time and energy of `sparse_decode` on each backend                 |
-| `fsae encoder`  | the fused encoder against the dense product and `torch.topk`       |
-| `fsae backward` | the fused backward kernels and their accumulation strategies       |
-| `fsae step`     | time, energy and peak memory of a whole training step              |
-| `fsae stages`   | kernel time of a step by stage, with the PyTorch profiler          |
-| `fsae trace`    | launches and idle time of a step, with Nsight Systems              |
-| `fsae counters` | DRAM traffic, L2 hit rate and occupancy, with Nsight Compute       |
-| `fsae cache`    | saves a base model's activations to the directory given by `--out` |
-| `fsae train`    | trains an SAE, with the SAE in `scratch/train/`                    |
-| `fsae evaluate` | evaluates saved SAEs and adds the result to their result files     |
-| `fsae summary`  | prints a comparison of the training runs of each base model        |
-| `fsae plot`     | draws the figures into `docs/figures/`                             |
+| Command          | Measures                                                           |
+| ---------------- | ------------------------------------------------------------------ |
+| `fsae kernels`   | time and energy of `sparse_decode` on each backend                 |
+| `fsae encoder`   | the fused encoder against the dense product and `torch.topk`       |
+| `fsae backward`  | the fused backward kernels and their accumulation strategies       |
+| `fsae step`      | time, energy and peak memory of a whole training step              |
+| `fsae stages`    | kernel time of a step by stage, with the PyTorch profiler          |
+| `fsae trace`     | launches and idle time of a step, with Nsight Systems              |
+| `fsae counters`  | DRAM traffic, L2 hit rate and occupancy, with Nsight Compute       |
+| `fsae cache`     | saves a base model's activations to the directory given by `--out` |
+| `fsae train`     | trains an SAE, with the SAE in `scratch/train/`                    |
+| `fsae evaluate`  | evaluates saved SAEs and adds the result to their result files     |
+| `fsae summary`   | prints a comparison of the training runs of each base model        |
+| `fsae plot`      | draws the figures into `docs/figures/`                             |
+| `fsae intervals` | bootstrap intervals of the speedups and the spread between runs    |
 
 Every command takes `--help`. `--shapes` takes a set name (`dev`, `auxk`, `models`) or shape names
 such as `d1024-n32k-k32`, which give d_in, d_sae in units of 1024, and k. `--data trained` with
@@ -136,8 +137,21 @@ The dense runs of Gemma 3 1B and Qwen3 1.7B need two GPUs, and their CUDA runs n
 `--store-batch-size 4 --buffer-batches 64` to fit on an 11 GB GPU. With two visible GPUs, `fsae
 train` puts the base model on the second one.
 
+### Statistics
+
+```sh
+fsae intervals test/results/step/20261118T134837Z_rtx-2080-ti_job90749.json
+```
+
+You can run this command without a GPU. It prints the bootstrap intervals of the speedups in the given
+step run and the spread of the compiled step between runs. It also prints the spread of the explained
+variance in training.
+
 ### Figures
 
 ```sh
 fsae plot --slides
+fsae plot --report
 ```
+
+To draw the two plots of the report at their printed size, add `--report`.

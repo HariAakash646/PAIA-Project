@@ -14,6 +14,7 @@ train     trains an SAE end to end with sae_lens
 evaluate  evaluates the saved SAEs of finished training runs on the same validation text
 plot      draws the report figures from benchmark results
 summary   compares the speed and the quality of the finished training runs
+intervals prints the bootstrap intervals of the speedups and the spread between runs
 """
 
 import argparse
@@ -204,11 +205,19 @@ def main(arguments: list[str] | None = None) -> None:
     plot.add_argument(
         "--slides", action="store_true", help="draw the slide figures from the newest step and stage results"
     )
+    plot.add_argument(
+        "--report", action="store_true", help="draw the report figures at the size of the report"
+    )
     plot.set_defaults(command=run_plot)
 
     summary = commands.add_parser("summary", help="compare the speed and quality of the training runs")
     summary.add_argument("--results-dir", type=Path, default=RESULTS_DIR / "train")
     summary.set_defaults(command=run_summary)
+
+    intervals = commands.add_parser("intervals", help="bootstrap intervals and run-to-run spread")
+    intervals.add_argument("run", type=Path, help="step result file whose speedups get intervals")
+    intervals.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
+    intervals.set_defaults(command=run_intervals)
 
     options = parser.parse_args(arguments)
     options.command(options)
@@ -441,6 +450,12 @@ def run_evaluate(options: argparse.Namespace) -> None:
 def run_plot(options: argparse.Namespace) -> None:
     from fsae.evaluation.plots import latest_runs, plot_run
 
+    if options.report:
+        from fsae.evaluation.slides import draw_report
+
+        for path in draw_report(options.out or FIGURES_DIR / "report", options.results_dir):
+            print(f"wrote {path}")
+        return
     if options.slides:
         from fsae.evaluation.slides import draw
 
@@ -457,6 +472,12 @@ def run_summary(options: argparse.Namespace) -> None:
     from fsae.evaluation.summary import print_summary
 
     print_summary(options.results_dir)
+
+
+def run_intervals(options: argparse.Namespace) -> None:
+    from fsae.evaluation.intervals import print_intervals
+
+    print_intervals(options.run, options.results_dir)
 
 
 if __name__ == "__main__":

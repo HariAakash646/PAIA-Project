@@ -16,6 +16,9 @@ from fsae.evaluation.plots import COLORS, INK, PEAK_FLOPS, SECONDARY_INK, apply_
 
 WIDTH = 4.6
 HEIGHT = 2.8
+# The report figures in inches. The text block of the report is 6.3 inches wide.
+REPORT_FULL = (6.3, 2.3)
+REPORT_HALF = (4.4, 2.6)
 
 # The model names on the x axes, with a line break so that four of them fit side by side.
 MODELS = {shape.name: shape.base_model.replace(" ", "\n", 1) for shape in MODEL_CONFIGS}
@@ -66,6 +69,21 @@ def style() -> None:
             "xtick.labelsize": 9,
             "ytick.labelsize": 9,
             "legend.fontsize": 8.5,
+        }
+    )
+
+
+def report_style() -> None:
+    """Sets the report style, in which every text of a figure is 9 pt, the size of the report's tables."""
+    apply_style()
+    plt.rcParams.update(
+        {
+            "font.size": 9,
+            "axes.titlesize": 9,
+            "axes.labelsize": 9,
+            "xtick.labelsize": 9,
+            "ytick.labelsize": 9,
+            "legend.fontsize": 8,
         }
     )
 
@@ -317,6 +335,8 @@ TRAINED_MODELS = {
 }
 # The smallest vertical distance between two line labels, in percentage points.
 LABEL_GAP = 8.0
+# The lowest height of a label at the end of a line, in percent, so that no label touches the x axis.
+LABEL_FLOOR = 6.0
 MODEL_NAMES = {
     "gemma-270m": "Gemma 3 270M",
     "qwen-0.6b": "Qwen3 0.6B",
@@ -473,7 +493,7 @@ def strategies(backward: dict) -> Figure:
     return figure
 
 
-def dead_latents(runs: list[dict]) -> Figure | None:
+def dead_latents(runs: list[dict], size: tuple[float, float] = (WIDTH, HEIGHT)) -> Figure | None:
     """
     Plots the share of dead latents over training for each base model.
 
@@ -502,7 +522,7 @@ def dead_latents(runs: list[dict]) -> Figure | None:
             chosen[model] = record
     if not chosen:
         return None
-    figure, axes = plt.subplots(layout="constrained", figsize=(WIDTH, HEIGHT))
+    figure, axes = plt.subplots(layout="constrained", figsize=size)
     ends = {}
     for model, color in TRAINED_MODELS.items():
         if model not in chosen:
@@ -513,16 +533,17 @@ def dead_latents(runs: list[dict]) -> Figure | None:
         axes.plot(steps, shares, color=color, linewidth=2)
         name = MODEL_NAMES[model] + ("" if record["implementation"] == "dense" else " (cuda)")
         ends[f"{name}, {shares[-1]:.0f}%"] = (steps[-1], shares[-1])
-    # The labels at the line ends are raised so that each is at least LABEL_GAP above the one below.
+    # We raise the labels at the line ends so that each is at least LABEL_GAP above the one below. The
+    # lowest label is at least LABEL_FLOOR above the x axis.
     height = None
     for label, (step, share) in sorted(ends.items(), key=lambda item: item[1][1]):
-        height = share if height is None else max(share, height + LABEL_GAP)
-        axes.text(step + 80, height, label, fontsize=7.5, color=INK, va="center")
+        height = max(share, LABEL_FLOOR) if height is None else max(share, height + LABEL_GAP)
+        axes.text(step + 80, height, label, fontsize=plt.rcParams["legend.fontsize"], color=INK, va="center")
     axes.set_xlim(0, 6900)
     axes.set_ylim(0, 100)
     axes.set_xlabel("training step (4096 tokens)")
     axes.set_ylabel("% of latents dead")
-    axes.set_title("dead latents, 500-step window, lower is better", fontsize=9)
+    axes.set_title("dead latents, 500-step window, lower is better")
     return figure
 
 
@@ -541,14 +562,6 @@ CAUSES = (
 )
 
 
-# The five products of the dense step that a sparse step shrinks to k latents.
-PRODUCTS = (
-    "decoder product",
-    "latent gradient",
-    "decoder weight gradient",
-    "input gradient",
-    "encoder weight gradient",
-)
 
 
 def stage_ms(record: dict, *names: str) -> float:
@@ -565,7 +578,10 @@ def causes(fused: dict, dense: dict) -> dict[str, float]:
     The stage results keep the three slowest kernels of each stage by name, and the rest of the
     sparse stage is counted as sparse decode, its slowest kernel.
     """
-    product = stage_ms(dense, "encoder product")
+    # Every dense step runs one encoder product. In some runs, the profiler links the product kernel to
+    # its operation in only some of the profiled steps. We therefore divide by the share of linked steps.
+    linked = dense["stages"]["encoder product"]["operations"]
+    product = stage_ms(dense, "encoder product") / linked
     sparse = {"sparse decode": 0.0, "fused decoder backward": 0.0, "fused encoder backward": 0.0}
     for kernel in fused["stages"]["sparse operations"]["kernels"]:
         name = kernel["name"]
@@ -586,7 +602,9 @@ def causes(fused: dict, dense: dict) -> dict[str, float]:
     }
 
 
-def speedup_map(stages: dict, implementation: str = "cuda") -> Figure | None:
+def speedup_map(
+    stages: dict, implementation: str = "cuda", size: tuple[float, float] = (WIDTH, HEIGHT), bar: float = 0.6
+) -> Figure | None:
     """
     Plots the fused step of each model in units of one dense encoder product.
 
@@ -606,7 +624,7 @@ def speedup_map(stages: dict, implementation: str = "cuda") -> Figure | None:
     shapes = [shape for shape in SHAPES if (shape, "dense") in found and (shape, implementation) in found]
     if not shapes:
         return None
-    figure, axes = plt.subplots(layout="constrained", figsize=(WIDTH, HEIGHT))
+    figure, axes = plt.subplots(layout="constrained", figsize=size)
     rows = range(len(shapes))
     for row, shape in zip(rows, shapes, strict=True):
         dense = found[(shape, "dense")]
@@ -620,7 +638,7 @@ def speedup_map(stages: dict, implementation: str = "cuda") -> Figure | None:
                 row,
                 width,
                 left=left,
-                height=0.6,
+                height=bar,
                 color=colour,
                 edgecolor="white",
                 linewidth=0.8,
@@ -630,22 +648,18 @@ def speedup_map(stages: dict, implementation: str = "cuda") -> Figure | None:
         ceiling = dense["kernel_ms"] / unit
         axes.plot(
             [ceiling, ceiling],
-            [row - 0.35, row + 0.35],
+            [row - bar / 2 - 0.05, row + bar / 2 + 0.05],
             color=INK,
             linewidth=1.5,
             label="dense step" if row == 0 else None,
         )
         measured = dense["kernel_ms"] / fused["kernel_ms"]
-        # The products-only ceiling counts only the six matrix products of the dense step, of which a
-        # sparse step keeps one.
-        products = stage_ms(dense, "encoder product", *PRODUCTS) / unit
         axes.text(
             left + 0.15,
             row,
-            f"{measured:.1f}x faster than dense; ceilings\n"
-            f"{ceiling:.1f}x whole step, {products:.1f}x products only",
+            f"{measured:.1f}x faster than dense",
             va="center",
-            fontsize=6.5,
+            fontsize=plt.rcParams["legend.fontsize"],
             color=INK,
         )
     axes.set_yticks(list(rows), [MODELS[shape].replace("\n", " ") for shape in shapes])
@@ -653,7 +667,8 @@ def speedup_map(stages: dict, implementation: str = "cuda") -> Figure | None:
     axes.set_xlim(
         0,
         max(
-            found[(shape, "dense")]["kernel_ms"] / stage_ms(found[(shape, "dense")], "encoder product")
+            found[(shape, "dense")]["kernel_ms"]
+            / causes(found[(shape, implementation)], found[(shape, "dense")])["encoder product (cuBLAS)"]
             for shape in shapes
         )
         + 0.5,
@@ -662,7 +677,7 @@ def speedup_map(stages: dict, implementation: str = "cuda") -> Figure | None:
     axes.grid(axis="y", visible=False)
     axes.grid(axis="x", visible=True)
     axes.spines["left"].set_visible(False)
-    figure.legend(ncols=4, loc="outside upper center", handlelength=1.0, columnspacing=0.8, fontsize=6.5)
+    figure.legend(ncols=4, loc="outside upper center", handlelength=1.0, columnspacing=0.8)
     return figure
 
 
@@ -686,6 +701,34 @@ def on_rtx_4090(run: dict) -> bool:
 
 def implementations(run: dict) -> set[str]:
     return {record.get("implementation") for record in run["records"]}
+
+
+def draw_report(directory: Path, results: Path) -> list[Path]:
+    """
+    Draws the two report figures at the size at which the report prints them, into `directory`. It
+    returns the files it wrote.
+    """
+    report_style()
+    directory.mkdir(parents=True, exist_ok=True)
+    mapped = newest(
+        results,
+        "stages",
+        lambda run: {"dense", "cuda"} <= implementations(run) and run["parameters"].get("data") == "trained",
+    )
+    trains = [load_run(path) for path in sorted((results / "train").glob("*.json"))]
+    figures = {
+        "time_parts": mapped and speedup_map(mapped, size=REPORT_FULL, bar=0.45),
+        "dead_latents": dead_latents(trains, size=REPORT_HALF),
+    }
+    written = []
+    for name, figure in figures.items():
+        if figure is None:
+            continue
+        target = directory / f"{name}.pdf"
+        figure.savefig(target)
+        plt.close(figure)
+        written.append(target)
+    return written
 
 
 def draw(directory: Path, results: Path) -> list[Path]:
