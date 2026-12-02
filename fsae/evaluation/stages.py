@@ -272,7 +272,11 @@ def summarize(events: list[FunctionEvent], shape: SAEShape, steps: int) -> dict:
             entry["minimum_mb"] = minimum_bytes[stage] / steps / 1e6
             entry["tflops"] = flops[stage] / seconds / 1e12
             entry["intensity"] = flops[stage] / minimum_bytes[stage]
-        largest = sorted(kernels[stage].items(), key=lambda item: item[1], reverse=True)[:3]
+        # The sparse stage keeps every kernel, so its time can be split into the decoder, the decoder
+        # backward and the encoder backward. The other stages keep their three slowest kernels.
+        largest = sorted(kernels[stage].items(), key=lambda item: item[1], reverse=True)
+        if stage != SPARSE:
+            largest = largest[:3]
         entry["kernels"] = [{"name": name, "ms": duration / steps} for name, duration in largest]
         stages[stage] = entry
     return {"kernel_ms": total / steps, "stages": stages}

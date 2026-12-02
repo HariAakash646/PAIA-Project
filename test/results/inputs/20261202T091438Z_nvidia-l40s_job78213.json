@@ -1,0 +1,144 @@
+{
+  "benchmark": "inputs",
+  "environment": {
+    "timestamp": "2026-12-02T09:14:38+00:00",
+    "hostname": "node13",
+    "slurm_job_id": "78213",
+    "git_commit": "9c3d98275711405bf30a99511a245033b6c5e0fb",
+    "git_dirty": true,
+    "gpu": "NVIDIA L40S",
+    "compute_capability": "8.9",
+    "gpu_memory_gib": 44.44,
+    "peak_bandwidth_gbs": 864.1,
+    "driver": "620.70.06",
+    "cuda_runtime": "12.6",
+    "nvcc": "12.6",
+    "python": "3.12.15",
+    "torch": "2.14.1+cu126",
+    "triton": "3.8.0",
+    "sae_lens": "6.54.5"
+  },
+  "protocol": null,
+  "parameters": {
+    "shapes": [
+      "d640-n20k-k32",
+      "d1024-n32k-k32",
+      "d1152-n36k-k32",
+      "d2048-n32k-k64"
+    ]
+  },
+  "records": [
+    {
+      "shape": "d640-n20k-k32",
+      "selection": {
+        "tokens": 4096,
+        "fired_share": 0.570849597454071,
+        "top_1_percent_share": 0.272003173828125,
+        "top_10_percent_share": 0.6456298828125,
+        "top_latent_token_share": 0.679443359375,
+        "gini": 0.8013810001313686
+      },
+      "tiles": {
+        "tiles": 160,
+        "keep": 6,
+        "fallback_share": 0.0,
+        "model_fallback_share": 1.1985295794492146e-05,
+        "pairs_at_least_2": 0.01751403883099556,
+        "model_pairs_at_least_2": 0.017523096306421793,
+        "pairs_at_least_keep": 0.0,
+        "model_pairs_at_least_keep": 7.490854481151388e-08,
+        "largest_in_tile": 5
+      },
+      "offset": {
+        "mean_norm": 6541.189453125,
+        "norm_mean": 6659.171875,
+        "mean_share": 0.8336232900619507,
+        "mean_cosine": 0.9815415740013123
+      }
+    },
+    {
+      "shape": "d1024-n32k-k32",
+      "selection": {
+        "tokens": 4096,
+        "fired_share": 0.32916259765625,
+        "top_1_percent_share": 0.3265228271484375,
+        "top_10_percent_share": 0.8462677001953125,
+        "top_latent_token_share": 0.267333984375,
+        "gini": 0.9030503570102155
+      },
+      "tiles": {
+        "tiles": 256,
+        "keep": 5,
+        "fallback_share": 0.0,
+        "model_fallback_share": 5.867118694802276e-05,
+        "pairs_at_least_2": 0.00707244873046875,
+        "model_pairs_at_least_2": 0.007190984592330141,
+        "pairs_at_least_keep": 0.0,
+        "model_pairs_at_least_keep": 2.2919102127261226e-07,
+        "largest_in_tile": 4
+      },
+      "offset": {
+        "mean_norm": 38.450077056884766,
+        "norm_mean": 55.501991271972656,
+        "mean_share": 0.062237076461315155,
+        "mean_cosine": 0.6873477697372437
+      }
+    },
+    {
+      "shape": "d1152-n36k-k32",
+      "selection": {
+        "tokens": 4096,
+        "fired_share": 0.362060546875,
+        "top_1_percent_share": 0.32819366455078125,
+        "top_10_percent_share": 0.776092529296875,
+        "top_latent_token_share": 0.85302734375,
+        "gini": 0.8789600129756663
+      },
+      "tiles": {
+        "tiles": 288,
+        "keep": 5,
+        "fallback_share": 0.0,
+        "model_fallback_share": 3.705371398776691e-05,
+        "pairs_at_least_2": 0.0053312513045966625,
+        "model_pairs_at_least_2": 0.005734092428477999,
+        "pairs_at_least_keep": 0.0,
+        "model_pairs_at_least_keep": 1.286611045481223e-07,
+        "largest_in_tile": 4
+      },
+      "offset": {
+        "mean_norm": 10151.763671875,
+        "norm_mean": 10253.6728515625,
+        "mean_share": 0.889581024646759,
+        "mean_cosine": 0.989486813545227
+      }
+    },
+    {
+      "shape": "d2048-n32k-k64",
+      "selection": {
+        "tokens": 4096,
+        "fired_share": 0.55841064453125,
+        "top_1_percent_share": 0.2608833312988281,
+        "top_10_percent_share": 0.69366455078125,
+        "top_latent_token_share": 0.29736328125,
+        "gini": 0.8315071505494416
+      },
+      "tiles": {
+        "tiles": 256,
+        "keep": 6,
+        "fallback_share": 0.0,
+        "model_fallback_share": 7.009382513456508e-05,
+        "pairs_at_least_2": 0.02621746063232422,
+        "model_pairs_at_least_2": 0.026499021160743874,
+        "pairs_at_least_keep": 0.0,
+        "model_pairs_at_least_keep": 2.738135633784111e-07,
+        "largest_in_tile": 5
+      },
+      "offset": {
+        "mean_norm": 118.70515441894531,
+        "norm_mean": 190.82778930664062,
+        "mean_share": 0.06061723455786705,
+        "mean_cosine": 0.6497252583503723
+      }
+    }
+  ]
+}

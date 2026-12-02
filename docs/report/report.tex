@@ -78,8 +78,9 @@ products. We rebuild the training step of the \code{sae\_lens} library around ke
 zeros. In the forward pass, a fused encoder selects the largest scores of each tile of the
 encoder product before the scores leave the chip. In the backward pass, two fused kernels compute the
 gradients of each layer in one pass over the selected latents. We test our step on TopK SAEs of four
-Gemma~3 and Qwen3 models on an RTX 2080 Ti. It is 3.03 to 3.09 times faster than the compiled dense step
-and uses about a third of the energy. SAEs trained with our kernels have the same explained variance as densely
+Gemma~3 and Qwen3 models on an RTX 2080 Ti. It is 2.90 to 3.10 times faster than the compiled dense step
+and uses about a third of the energy. It is 1.4 to 2.1 times faster than a step with the sparse kernels of
+OpenAI, and 2.8 times faster than the compiled step on an L40S. SAEs trained with our kernels have the same explained variance as densely
 trained SAEs to within 0.0006. Two of these four training runs used an earlier version of our encoder.
 \end{abstract}
 
@@ -114,8 +115,10 @@ Our contributions are these.
   \item Two fused backward kernels compute the gradients of the decoder and of the encoder in one pass
     each over the selections, sorted by latent once. Each kernel writes each output row once, without
     atomic additions, so the gradients are the same on every run (\cref{sec:backward}).
-  \item On trained SAEs of four models on an RTX 2080 Ti, the fused step is 3.03 to 3.09 times faster
-    than the compiled dense step. It uses 3.0 to 3.2 times less energy per step. SAEs trained with our
+  \item On trained SAEs of four models on an RTX 2080 Ti, the fused step is 2.90 to 3.10 times faster
+    than the compiled dense step and 1.40 to 2.10 times faster than the step with the OpenAI kernels. It
+    uses 2.9 to 3.2 times less energy per step. On an L40S, it is 2.79 to 2.84 times faster than the
+    compiled step. We split each speedup into the parts of the step (\cref{sec:components}). SAEs trained with our
     kernels are within 0.0006 of the dense SAEs in explained variance, from one training run per model
     (\cref{sec:results}).
   \item We compare two encoder designs, four ways to add the weight gradients, and a decoder that
@@ -529,6 +532,12 @@ candidates in place of 32,768 scores. The candidate table has 40~MiB in place of
   \end{tabular}
 \end{table}
 
+We tested the assumption on the last training batch of each trained SAE (\cref{tab:inputs}). The uneven
+popularity of the latents does not break it in these batches. The share of pairs of a token and a tile with at least two of the token's
+top $k$ is 0.5\% to 2.6\%, within 8\% of the Poisson value on every SAE. No tile holds $T$ or more of a
+token's top $k$ in any of the four batches of 4096 tokens, so no token falls back. The most that one tile
+holds is $T - 1$. The model predicts that between 0.05 and 0.3 of the 4096 tokens fall back.
+
 The AuxK loss needs the $\kaux$ largest scores among the dead latents, from the same product. The kernel
 takes a mask of the dead latents. It writes the $T_{\mathrm{aux}}$ largest scores of dead latents of each
 tile to a second table. We choose $T_{\mathrm{aux}}$ with the same Poisson rule, from the mean of the
@@ -827,17 +836,43 @@ of the encoder benchmark does not record which training run its inputs come from
 Random inputs draw the activations from a standard normal distribution and the weights at random, and mark 0\%
 or 30\% of the latents as dead. Random inputs select the latents almost uniformly, and every token's scores
 have the same distribution. In a trained SAE, the sizes of the scores differ widely between tokens, as the
-fallback counts of \cref{sec:ablations} show. We did not measure how unevenly a trained SAE selects its
-latents. Zipf inputs draw the selected latents from a Zipf
+fallback counts of \cref{sec:ablations} show. A trained SAE also selects its latents very unevenly
+(\cref{tab:inputs}). In the last batch of each SAE, only 33\% to 57\% of the latents fire. The most popular
+1\% of the latents take 26\% to 33\% of all selections, and the single most popular latent is selected by
+27\% to 85\% of the tokens. The Gini coefficient of the selection counts is 0.80 to 0.90, where 0 means
+equal counts. Zipf inputs draw the selected latents from a Zipf
 distribution, in which the $r$-th most popular latent has a probability proportional to $1/r$, to stress
 the additions into popular rows.
+
+\begin{table}[htbp]
+  \centering
+  \caption{The last training batch of 4096 tokens of each trained SAE. Fired is the share of latents that
+    some token selects. Top 1\% is the share of all selections that go to the most popular 1\% of the
+    latents. Top latent is the share of tokens that select the most popular latent. The pairs columns give the share of pairs of a
+    token and a tile of 128 latents with at least two of the token's top $k$, measured and under the Poisson model of
+    \cref{sec:per-tile}. Mean share is the share of the mean square norm of the activations that their
+    mean explains.}
+  \label{tab:inputs}
+\begin{tabular}{lrrrrrrr}
+    \toprule
+    & & Top & Top & & \multicolumn{2}{c}{Pairs with 2 or more} & Mean \\
+    \cmidrule(lr){6-7}
+    Shape & Fired & 1\% & latent & Gini & Measured & Poisson & share \\
+    \midrule
+    \code{d640-n20k-k32} & 57.1\% & 0.27 & 0.68 & 0.80 & 1.75\% & 1.75\% & 0.83 \\
+    \code{d1024-n32k-k32} & 32.9\% & 0.33 & 0.27 & 0.90 & 0.71\% & 0.72\% & 0.06 \\
+    \code{d1152-n36k-k32} & 36.2\% & 0.33 & 0.85 & 0.88 & 0.53\% & 0.57\% & 0.89 \\
+    \code{d2048-n32k-k64} & 55.8\% & 0.26 & 0.30 & 0.83 & 2.62\% & 2.65\% & 0.06 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
 \subsection{Hardware}
 
 The main GPU is an RTX 2080 Ti of the Turing generation. It has 11~GB of DRAM with a peak bandwidth of
 616~GB/s and a 5.5~MiB L2 cache. A block can use up to 64~KiB of shared memory. We repeat the main
-comparison on a GTX 1080 Ti of the older Pascal generation. On this GPU, \code{torch.compile} and Triton do
-not run. Both GPUs are nodes of the university cluster, which does not permit the hardware counters of
+comparison on an L40S of the newer Ada generation and on a GTX 1080 Ti of the older Pascal generation. On the
+GTX 1080 Ti, \code{torch.compile} and Triton do not run. All three GPUs are nodes of university clusters, which does not permit the hardware counters of
 Nsight Compute~\citep{nsight}. The counters of the separate step come from an RTX 4090. \Cref{app:platform}
 lists the versions of the software.
 
@@ -883,8 +918,8 @@ training run starts only after this check passes. \Cref{app:tests} lists the tes
 We time work on the GPU with CUDA events, which are timestamps that the GPU records. Each measurement runs
 the work 3 times untimed and 10 times timed. It reports the median, the interquartile range and the
 coefficient of variation, which is the standard deviation divided by the mean. Most time measurements have a
-coefficient of variation below 3\%. In the reported tables, the largest coefficient is 16\% for time and
-8\% for energy.
+coefficient of variation below 3\%. In the reported tables, the largest coefficient is 20\% for time, for the
+threshold step on Gemma~3 270M in \cref{tab:fused}, and 9\% for energy.
 
 We read the energy
 counter of NVML~\citep{nvml}, the library behind \code{nvidia-smi}, before and after about one second
@@ -900,8 +935,10 @@ quantile of the ratio of the two medians. This interval contains only the variat
 The variation between runs is larger. The code of the compiled step did not change between our runs. We
 therefore use its spread over runs on the same inputs as the variation between runs. The runs used
 different nodes of the cluster. Over five runs on random inputs, the median of the compiled step varies
-by 2.6\% to 4.5\% of its mean for each shape. Over two runs on trained inputs, it varies by 0.4\% to
-3.7\%. We therefore treat a difference of less than about 5\% as inside the variation between runs.
+by 2.6\% to 4.5\% of its mean for each shape. Over two to four runs on trained inputs, it varies by 3.2\%
+to 5.3\%. We therefore treat a difference of less than about 5\% as inside the variation between runs.
+We also ran the fused step three times on the trained SAEs. Its median varies by 1.8\% to 2.5\% on three
+SAEs and by 11\% on Gemma~3 270M, where one run had a coefficient of variation of 9\% within the run.
 
 We train each SAE once, from one seed, so the quality results have no interval over seeds. As a scale for
 the noise, we use the interquartile range of the explained variance on single training batches. Over
@@ -909,8 +946,14 @@ the last 500 steps of each run, this range is 0.004 to 0.015 (\cref{tab:train}).
 
 \subsection{Training}
 
-We train each SAE with the \code{sae\_lens} trainer for 5000 steps of 4096 tokens, 20.5 million tokens,
-from the same seed for every implementation. The base model runs during training and fills a shuffled
+We train each SAE with the \code{sae\_lens} trainer for 5000 steps of 4096 tokens, 20.5 million tokens.
+\code{sae\_lens} uses its seed only to shuffle a dataset that it caches or tokenizes, and it does not
+seed the initial weights or the shuffle of the activation buffer. In the runs of \cref{tab:train}, the dense
+SAEs therefore start from unseeded random weights. The CUDA SAEs start from the same weights in every run,
+because the gradient check before training seeds the generator with 0. The dense run and the CUDA run of a
+model therefore start from different weights. For the runs over seeds of \cref{sec:seeds}, we set the seed
+after the gradient check and before the SAE is built, so a dense run and a CUDA run with the same seed start
+from the same weights and draw the same shuffles of the buffer. The base model runs during training and fills a shuffled
 buffer of activations. The learning rate is $2 \times 10^{-4} / \sqrt{n / 16{,}384}$ with Adam. It rises
 over the first 100 steps and falls over the last 500. $\bdec$ starts at the mean activation. A latent
 counts as dead after 500 steps without a selection (\cref{sec:ablation-training}).
@@ -928,35 +971,40 @@ sum over both GPUs. Our runs of all four models fit on one GPU.
 
 \subsection{Step Time and Energy}
 
-The fused step is 3.03 to 3.09 times faster than the compiled step on the trained SAEs of all four models
-(\cref{tab:fused}). The target of 2.5 times on Qwen3 1.7B is met by a margin of 24\%. On Qwen3 0.6B,
-the speedup of 3.03 is above the target of three times inside one run. However, the margin of 1\% is
-inside the variation between runs of \cref{sec:statistics}. The GPU draws a similar power in both steps,
-so the shorter fused step uses 3.0 to 3.2 times less energy per step. The fused step is 1.27 to
-1.44 times faster than the separate step. We did not split this gain by kernel.
+The fused step is 2.90 to 3.10 times faster than the compiled step on the trained SAEs of all four models
+(\cref{tab:fused}). The target of 2.5 times on Qwen3 1.7B is met by a margin of 24\%. The target of three
+times on Qwen3 0.6B is not met in this run, where the speedup is 2.90. We ran the same comparison three times
+on trained inputs. On Qwen3 0.6B, the speedups of the three runs are 3.03, 2.97 and 2.90, so the
+fused step meets this target in only one run. Over the three runs and four SAEs, the speedups are 2.83 to 3.14. The GPU draws a
+similar power in both steps, so the shorter fused step uses 2.9 to 3.2 times less energy per step.
+
+The fused step is 1.40 to 2.10 times faster than the OpenAI step, which runs the kernels of
+\citet{gao2024} with the dense encoder product and \code{torch.topk} of \code{sae\_lens}. It is also 1.26
+to 1.43 times faster than the separate step. \Cref{sec:components} splits these gains into the parts of the step.
 
 The speedup depends on the share of dead latents, because the AuxK term adds work for them. On random
 inputs, the fused step is 3.5 to 3.9 times faster than the compiled step without dead latents, and 2.1 to
-3.1 times faster with 30\% dead latents (\cref{tab:random}). The peak memory of the fused step is 0.55 to
-2.68~GiB, against 0.63 to 2.28~GiB for the compiled step, so it is higher on three of the four SAEs.
+3.1 times faster with 30\% dead latents (\cref{tab:random}). The peak memory of the fused step is 0.56 to
+2.70~GiB, against 0.63 to 2.28~GiB for the compiled step, so it is higher on three of the four SAEs.
+The OpenAI step has the highest peak memory, 1.18 to 3.69~GiB.
 
 \begin{table}[htbp]
   \centering
   \caption{Step time in milliseconds on the trained SAEs on the RTX 2080 Ti, with each SAE's share of
     dead latents, the speedup of the fused step over the compiled step with its 95\% bootstrap interval, and
-    the energy per step. The intervals contain only the variation within the run.}
+    the energy per step. All steps are from one run. The intervals contain only the variation within the run.}
   \label{tab:fused}
-\setlength\tabcolsep{3.5pt}
-\begin{tabular}{lrrrrrcrr}
+\setlength\tabcolsep{3pt}
+\begin{tabular}{lrrrrrrcrr}
     \toprule
-    & & \multicolumn{4}{c}{Step time (ms)} & & \multicolumn{2}{c}{Energy (J)} \\
-    \cmidrule(lr){3-6} \cmidrule(lr){8-9}
-    Shape & Dead & Compiled & Separate & Threshold & Fused & Speedup & Compiled & Fused \\
+    & & \multicolumn{5}{c}{Step time (ms)} & & \multicolumn{2}{c}{Energy (J)} \\
+    \cmidrule(lr){3-7} \cmidrule(lr){9-10}
+    Shape & Dead & Compiled & OpenAI & Separate & Threshold & Fused & Speedup & Compiled & Fused \\
     \midrule
-    \code{d640-n20k-k32} & 2.4\% & 110.7 & 49.7 & 47.2 & \textbf{36.1} & 3.07 [3.02, 3.10] & 27.2 & \textbf{8.8} \\
-    \code{d1024-n32k-k32} & 27.9\% & 251.2 & 105.4 & 104.8 & \textbf{82.8} & 3.03 [3.01, 3.05] & 59.8 & \textbf{19.9} \\
-    \code{d1152-n36k-k32} & 5.9\% & 318.9 & 131.5 & 130.4 & \textbf{103.1} & 3.09 [3.08, 3.10] & 78.5 & \textbf{24.4} \\
-    \code{d2048-n32k-k64} & 1.9\% & 449.4 & 209.0 & 191.4 & \textbf{145.4} & 3.09 [3.08, 3.12] & 105.5 & \textbf{35.2} \\
+    \code{d640-n20k-k32} & 2.4\% & 108.5 & 61.5 & 49.4 & 47.2 & \textbf{36.4} & 2.98 [2.97, 3.00] & 27.1 & \textbf{8.9} \\
+    \code{d1024-n32k-k32} & 27.9\% & 241.6 & 117.1 & 105.2 & 105.5 & \textbf{83.4} & 2.90 [2.88, 2.91] & 57.8 & \textbf{20.0} \\
+    \code{d1152-n36k-k32} & 5.9\% & 316.6 & 187.7 & 131.6 & 131.5 & \textbf{104.2} & 3.04 [3.01, 3.05] & 78.9 & \textbf{24.4} \\
+    \code{d2048-n32k-k64} & 1.9\% & 450.8 & 305.5 & 207.5 & 193.7 & \textbf{145.5} & 3.10 [3.09, 3.11] & 107.4 & \textbf{34.2} \\
     \bottomrule
   \end{tabular}
 \end{table}
@@ -980,6 +1028,63 @@ backward kernels run twice, the second time for the AuxK term with up to $d/2$ s
     product, on the RTX 2080 Ti. The black line is the dense step on the same scale.}
   \label{fig:ceiling}
 \end{figure}
+
+\subsection{Speedup of Each Part}\label{sec:components}
+
+The speedup of the whole step is an average over parts that speed up by very different factors
+(\cref{tab:components}). We split the kernel time of each step in one profiler run into the same parts.
+Encoder and top-$k$ are the encoder product and the selection after it. Decode is the reconstruction and the
+input gradient. The decoder backward is the latent gradient and the decoder weight gradient, and the
+encoder backward is the encoder weight and bias gradients. Every part includes the second pass for the
+AuxK term. The compiled step has no such split, because the profiler cannot link its kernels to
+operations, so the reference is the dense step.
+
+On the RTX 2080 Ti, decode is 6.0 to 8.4 times faster in the fused step than in the dense step, and the
+backward pass is 5.0 to 6.0 times faster. Inside the backward pass, the decoder backward is 5.7 to 8.5
+times faster and the encoder backward 2.8 to 3.4 times faster. The elementwise operations are 2.6 to
+4.0 times faster, mostly because they no longer touch tables of $B \times n$ values. The optimizer does the
+same work in every step, so it has no speedup.
+
+The fused encoder alone is 0.61 to 0.89 times as fast as the cuBLAS product of the dense step. This is
+not a loss, because the fused encoder also does most of the selection, and the top-$k$ after it is 8.3
+to 10.8 times faster. Encoder and top-$k$ together are 1.07 to 1.24 times faster than in the dense step.
+The forward selection therefore gains little, as \cref{sec:cost} expects: the encoder product is the one
+product that must stay dense. The fused encoder is now the largest part of the fused step, with 32\% to
+35\% of its kernel time.
+
+The same split explains the gain over the other sparse steps. On Qwen3 0.6B, the fused step takes
+22.5~ms less kernel time than the separate step. The selection saves 11.8~ms, the fused backward
+kernels 12.1~ms and the elementwise operations 8.3~ms, and the fused encoder costs 9.7~ms more than the
+cuBLAS product. Both steps use the same \code{sparse\_decode}, so decode takes the same time. The fused
+backward kernels are 1.6 to 2.4 times faster than the separate backward kernels and 1.3 to 2.5 times
+faster than the OpenAI kernels on all four SAEs.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Speedup of each part of the fused step over the same part of the dense step, from the kernel
+    time of one profiler run on the trained SAEs. Each GPU has its own run. Total is the kernel time of
+    the whole step, so it differs from the step times of \cref{tab:fused,tab:l40s}.}
+  \label{tab:components}
+\setlength\tabcolsep{3.5pt}
+\begin{tabular}{lrrrrrrrr}
+    \toprule
+    & \multicolumn{4}{c}{RTX 2080 Ti} & \multicolumn{4}{c}{L40S} \\
+    \cmidrule(lr){2-5} \cmidrule(lr){6-9}
+    Part & G 270M & Q 0.6B & G 1B & Q 1.7B & G 270M & Q 0.6B & G 1B & Q 1.7B \\
+    \midrule
+    encoder & 0.61 & 0.69 & 0.64 & 0.89 & 0.55 & 0.59 & 0.62 & 0.79 \\
+    top-$k$ & 8.83 & 8.28 & 9.50 & 10.75 & 18.94 & 16.96 & 18.05 & 22.97 \\
+    encoder and top-$k$ & 1.24 & 1.11 & 1.07 & 1.19 & 1.62 & 1.32 & 1.30 & 1.29 \\
+    decode & 7.31 & 7.05 & 8.42 & 5.98 & 10.50 & 5.96 & 7.25 & 7.25 \\
+    decoder backward & 5.68 & 5.63 & 6.06 & 8.47 & 3.87 & 8.54 & 7.60 & 9.55 \\
+    encoder backward & 3.33 & 3.42 & 3.38 & 2.77 & 2.41 & 2.56 & 2.68 & 2.42 \\
+    elementwise & 3.95 & 3.90 & 3.22 & 2.65 & 6.17 & 5.60 & 4.98 & 3.55 \\
+    optimizer & 1.00 & 1.01 & 1.00 & 1.00 & 1.00 & 1.00 & 1.00 & 1.00 \\
+    \midrule
+    total & 3.12 & 3.09 & 3.18 & 3.21 & 3.38 & 3.22 & 3.15 & 2.98 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
 \subsection{Training}
 
@@ -1180,9 +1285,41 @@ not write the per-tile encoder in Triton, so we did not measure a Triton step on
   \end{tabular}
 \end{table}
 
-\subsection{Older GPU}
+\subsection{Other GPUs}\label{sec:gpus}
 
-On the GTX 1080 Ti, the fused step is 2.36 to 2.73 times faster than the dense step (\cref{tab:pascal}).
+On an L40S of the newer Ada generation, the fused step is 2.79 to 2.84 times faster than the compiled step
+on the trained SAEs (\cref{tab:l40s}), and it uses 2.7 to 3.3 times less energy per step. In a second run on
+the same GPU, the speedups were 2.69 to 2.84. The order of the steps is the same as on the RTX 2080 Ti. The
+fused step is 1.48 to 1.85 times faster than the OpenAI step.
+
+The speedup is smaller than on the RTX 2080 Ti because the parts of the step that do not shrink take a
+larger share of it. The L40S does about seven times as many 32-bit operations per second as the RTX 2080
+Ti, but it has only 1.4 times the DRAM bandwidth. The dense products therefore run much faster, and
+the optimizer, which reads and writes every weight once per step, runs only a little faster. On the L40S, the optimizer
+takes 21\% to 29\% of the kernel time of the fused step, against 12\% to 15\% on the RTX 2080 Ti
+(\cref{tab:components}).
+
+\begin{table}[htbp]
+  \centering
+  \caption{Step time in milliseconds on the trained SAEs on the L40S, with the speedup of the fused step
+    over the compiled step and its 95\% bootstrap interval, and the energy per step. All steps are from one run.}
+  \label{tab:l40s}
+\setlength\tabcolsep{3.5pt}
+\begin{tabular}{lrrrrrcrr}
+    \toprule
+    & \multicolumn{5}{c}{Step time (ms)} & & \multicolumn{2}{c}{Energy (J)} \\
+    \cmidrule(lr){2-6} \cmidrule(lr){8-9}
+    Shape & Compiled & OpenAI & Separate & Threshold & Fused & Speedup & Compiled & Fused \\
+    \midrule
+    \code{d640-n20k-k32} & 46.9 & 27.0 & 23.5 & 21.8 & \textbf{16.5} & 2.84 [2.82, 2.87] & 15.7 & \textbf{4.8} \\
+    \code{d1024-n32k-k32} & 97.3 & 51.1 & 48.7 & 43.7 & \textbf{34.5} & 2.82 [2.82, 2.83] & 29.2 & \textbf{10.8} \\
+    \code{d1152-n36k-k32} & 121.2 & 79.7 & 59.9 & 54.6 & \textbf{43.2} & 2.81 [2.80, 2.82] & 39.6 & \textbf{13.0} \\
+    \code{d2048-n32k-k64} & 168.1 & 111.2 & 83.5 & 77.9 & \textbf{60.3} & 2.79 [2.75, 2.84] & 54.6 & \textbf{18.8} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+On the GTX 1080 Ti of the older Pascal generation, the fused step is 2.36 to 2.73 times faster than the dense step (\cref{tab:pascal}).
 Its peak memory is at most 0.45 of the peak memory of the dense step. The steps have the same order as on the RTX 2080 Ti
 on three of the four SAEs. On Gemma~3 1B, the threshold step is slower than the separate step.
 
@@ -1208,8 +1345,10 @@ on three of the four SAEs. On Gemma~3 1B, the threshold step is slower than the 
 
 \code{sae\_lens} starts $\bdec$ at zero. With this start, 19,944 of the 20,480 latents of Gemma~3 270M are
 dead after 1500 steps (\cref{tab:dead}). This run used the dense step. We think that the activations of this
-model share a large offset, which gives the same few latents the largest scores for every token. We did
-not measure this offset. A $\bdec$ that starts at the mean activation subtracts the mean before the encoder. It leaves
+model share a large offset, which gives the same few latents the largest scores for every token. The
+trained inputs support this (\cref{tab:inputs}). In both Gemma~3 models, the mean activation explains
+83\% to 89\% of the mean square norm of the activations, and each activation has a cosine similarity of
+0.98 to 0.99 with the mean. In both Qwen3 models, the mean explains 6\%. A $\bdec$ that starts at the mean activation subtracts the mean before the encoder. It leaves
 13,955 latents dead. \citet{gao2024} remove the offset with the geometric median. The AuxK loss trains only dead latents, and a latent is dead only after the
 dead window. A window of 500 steps therefore starts the AuxK term earlier than a window of 2441 steps. With the
 mean and a window of 500 steps, the AuxK term revives most latents of every model (\cref{fig:dead}). With a
@@ -1253,9 +1392,10 @@ from the kernels. We did not find the cause.
 We did not measure the DRAM traffic of the fused encoder, because the cluster does not permit the hardware
 counters. The candidate table is 12.8 times smaller than the table of scores on Qwen3 0.6B (\cref{tab:keep}),
 but this is an estimate of the traffic. The value of $T$ comes from a model that assumes that a token's top
-latents fall into the tiles independently. An SAE that breaks this assumption falls back more often, so its
-step is slower. Its selection stays the same as with a dense top-$k$. We ran each benchmark of the fused
-step once, so the variation between runs comes only from the compiled step. We trained each SAE once, from one
+latents fall into the tiles independently. The model matches the last batch of each of our four SAEs, but we
+tested it on only one batch per SAE. An SAE that breaks this assumption falls back more often, so its
+step is slower. Its selection stays the same as with a dense top-$k$. We ran the step benchmark of the fused step on the
+trained SAEs three times on the RTX 2080 Ti and twice on the L40S, and the other benchmarks of the fused step once. We trained each SAE once, from one
 seed, on 20.5 million tokens, which is few next to published SAEs. Our runs of Gemma~3 1B and Qwen3 1.7B used
 the threshold encoder. The dense runs of these two models used two GPUs, so their energy includes a second GPU,
 which runs the base model. All results are for TopK SAEs in 32-bit floats. We did not write kernels for BatchTopK~\citep{bussmann2024}
@@ -1413,7 +1553,10 @@ the whole top $k$ into one tile. The tests of the fused backward kernels run eve
 training step of every backend and strategy passes the gradient check against \code{sae\_lens}, with and without
 dead latents. The suite has 699 passed and 41 skipped tests on the RTX 2080 Ti. It has 531 passed and 209 skipped tests
 on the GTX 1080 Ti. The skipped tests need Triton or \code{torch.compile}, which need the Volta generation or newer,
-or two GPUs.
+or two GPUs. On the L40S, 697 tests pass, 41 are skipped and 2 fail. The two failures are the same test of the threshold
+encoder, for the Triton and the CUDA kernel, on a single token. With one token, the threshold is the token's own
+$k$-th largest score, so a difference in rounding can leave fewer than $k$ scores above it. The token then falls back.
+Its selection still matches \code{torch.topk}, but the test also requires that some token does not fall back.
 
 \section{Platform}\label{app:platform}
 
@@ -1422,6 +1565,8 @@ or two GPUs.
     It has 11~GB of memory, a peak bandwidth of 616~GB/s and a 5.5~MiB L2 cache.
   \item The second GPU is a GTX 1080 Ti of the Pascal generation, with compute capability 6.1 and 11~GB of memory, on
     driver 580.178.04.
+  \item The third GPU is an L40S of the Ada generation, with compute capability 8.9 and 48~GB of memory, on driver
+    620.70.06. It has a peak bandwidth of 864~GB/s.
   \item The hardware counters of the separate step come from an RTX 4090 of the Ada generation, on driver 535.261.03.
   \item The software is CUDA 12.6, Python 3.12, PyTorch 2.14.1, Triton 3.8.0, \code{sae\_lens} 6.54.5, and CUTLASS
     from the \code{nvidia-cutlass} package.

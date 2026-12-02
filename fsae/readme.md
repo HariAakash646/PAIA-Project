@@ -50,6 +50,8 @@ Each benchmark writes one result file to `test/results/<command>/`.
 | `fsae train`     | trains an SAE, with the SAE in `scratch/train/`                    |
 | `fsae evaluate`  | evaluates saved SAEs and adds the result to their result files     |
 | `fsae summary`   | prints a comparison of the training runs of each base model        |
+| `fsae seeds`     | prints the spread of the training quality over seeds               |
+| `fsae components`| splits a stage result into parts, with each part's speedup         |
 | `fsae plot`      | draws the figures into `docs/figures/`                             |
 | `fsae intervals` | bootstrap intervals of the speedups and the spread between runs    |
 
@@ -118,7 +120,7 @@ The same command with `--data zipf` and `--data random` gives the other two inpu
 
 ```sh
 fsae step --shapes models --data trained \
-    --implementations compiled cuda cuda-threshold cuda-separate
+    --implementations compiled openai cuda-separate cuda cuda-threshold
 fsae stages --shapes models --data trained \
     --implementations dense compiled cuda cuda-tiled
 ```
@@ -136,6 +138,22 @@ fsae summary
 The dense runs of Gemma 3 1B and Qwen3 1.7B need two GPUs, and their CUDA runs need
 `--store-batch-size 4 --buffer-batches 64` to fit on an 11 GB GPU. With two visible GPUs, `fsae
 train` puts the base model on the second one.
+
+### Seeds
+
+```sh
+fsae train --model <model> --implementation <dense or cuda> --seed <1, 2 or 3> \
+    --training-steps 5000 --no-wandb
+fsae evaluate test/results/train/<run>.json
+fsae seeds
+```
+
+### Speedup of Each Part
+
+```sh
+fsae stages --shapes models --data trained --implementations dense openai cuda-separate cuda
+fsae components test/results/stages/<run>.json
+```
 
 ### Statistics
 

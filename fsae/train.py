@@ -88,6 +88,8 @@ DECODER_BIAS_STARTS = ("zero", "mean", "median")
 # The geometric median of b_dec is computed over the first this many tokens of the batches that set
 # the activation scale.
 MEDIAN_TOKENS = 32_768
+# The seed of every training run in the report before the runs over seeds.
+DEFAULT_SEED = 42
 # The end of a run counts the latents that did not fire in each of these numbers of steps. 2441 steps
 # of 4096 tokens are the 10 million tokens after which Gao et al. (2024) count a latent as dead.
 DEAD_WINDOWS = (500, 1000, 2441)
@@ -142,7 +144,8 @@ class TrainingSettings:
     # wandb, so a run without wandb reports no reconstruction quality.
     log_to_wandb: bool = True
     wandb_project: str = "fused-sae-baselines"
-    seed: int = 42
+    # The seed of the SAE's initial weights and of the shuffle of the activation buffer.
+    seed: int = DEFAULT_SEED
 
     def __post_init__(self):
         if self.model not in BASE_MODELS:
@@ -214,7 +217,10 @@ class TrainingSettings:
     @property
     def run_name(self) -> str:
         name = f"{self.model}-L{self.layer}-topk-{self.d_sae // 1024}k-k{self.k}"
-        return name if self.implementation == DENSE else f"{name}-{self.implementation}"
+        if self.implementation != DENSE:
+            name = f"{name}-{self.implementation}"
+        # The runs of the default seed keep their old names, so the benchmarks still find their SAEs.
+        return name if self.seed == DEFAULT_SEED else f"{name}-seed{self.seed}"
 
     @property
     def output_dir(self) -> Path:
@@ -535,15 +541,22 @@ def train(settings: TrainingSettings) -> None:
     config = build_runner_config(settings)
     sae = None
     comparison = None
+    # This is the same SAE config that the runner would build.
+    sae_config = TrainingSAEConfig.from_dict(config.get_training_sae_cfg_dict())
     if settings.implementation not in SAE_LENS_IMPLEMENTATIONS:
-        # This is the same SAE config that the runner would build.
-        sae_config = TrainingSAEConfig.from_dict(config.get_training_sae_cfg_dict())
         comparison = compare_with_sae_lens(settings.implementation, sae_config)
         print(comparison)
         if not comparison.passed:
             raise RuntimeError(
                 f"{settings.implementation} does not match sae_lens, so it is not used for training"
             )
+    # sae_lens uses its seed only to shuffle datasets when it caches or tokenizes them. It does not seed
+    # the SAE's initial weights or the shuffle of the activation buffer, and the comparison above seeds
+    # the generator with 0. The seed is therefore set here, after the comparison. The dense and the
+    # kernel SAEs are built here too, before the base model loads, so that a dense and a kernel run with
+    # the same seed start from the same weights and draw the same shuffles.
+    torch.manual_seed(settings.seed)
+    if settings.implementation == DENSE or settings.implementation not in SAE_LENS_IMPLEMENTATIONS:
         sae = training_sae_class(settings.implementation)(sae_config)
 
     runner = RecordingRunner(config, override_dataset=load_wikitext("train"), override_sae=sae)

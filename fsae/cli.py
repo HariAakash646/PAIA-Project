@@ -14,6 +14,9 @@ train     trains an SAE end to end with sae_lens
 evaluate  evaluates the saved SAEs of finished training runs on the same validation text
 plot      draws the report figures from benchmark results
 summary   compares the speed and the quality of the finished training runs
+inputs    describes the selections, tiles and offset of the trained SAEs
+components splits the stage times of each step into the same components, with their speedups
+seeds     prints the spread of the training quality over seeds
 intervals prints the bootstrap intervals of the speedups and the spread between runs
 """
 
@@ -179,6 +182,9 @@ def main(arguments: list[str] | None = None) -> None:
         "--cache", type=Path, help="train on activations saved by `fsae cache` for the same model and layer"
     )
     train.add_argument("--model-path", type=Path, help="load the base model from this directory")
+    train.add_argument(
+        "--seed", type=int, default=42, help="seed of the initial weights and the data shuffle (default: 42)"
+    )
     train.add_argument("--wandb-project", default="fused-sae-baselines")
     train.add_argument("--no-wandb", action="store_true", help="do not log to Weights & Biases")
     train.set_defaults(command=run_train)
@@ -213,6 +219,21 @@ def main(arguments: list[str] | None = None) -> None:
     summary = commands.add_parser("summary", help="compare the speed and quality of the training runs")
     summary.add_argument("--results-dir", type=Path, default=RESULTS_DIR / "train")
     summary.set_defaults(command=run_summary)
+
+    described = commands.add_parser(
+        "inputs", help="selection, tile and offset statistics of the trained SAEs"
+    )
+    described.add_argument("--shapes", nargs="+", default=["models"], help=SHAPES_HELP)
+    described.add_argument("--no-save", action="store_true", help="print the tables without saving the run")
+    described.set_defaults(command=run_inputs)
+
+    parts = commands.add_parser("components", help="time and speedup of each component of the step")
+    parts.add_argument("run", type=Path, help="stage result file in test/results/stages/")
+    parts.set_defaults(command=run_components)
+
+    seeds = commands.add_parser("seeds", help="spread of the training quality over seeds")
+    seeds.add_argument("--results-dir", type=Path, default=RESULTS_DIR / "train")
+    seeds.set_defaults(command=run_seeds)
 
     intervals = commands.add_parser("intervals", help="bootstrap intervals and run-to-run spread")
     intervals.add_argument("run", type=Path, help="step result file whose speedups get intervals")
@@ -422,6 +443,7 @@ def run_train(options: argparse.Namespace) -> None:
         model_path=options.model_path,
         wandb_project=options.wandb_project,
         log_to_wandb=not options.no_wandb,
+        seed=options.seed,
     )
     train(settings)
     exit_without_teardown()
@@ -472,6 +494,24 @@ def run_summary(options: argparse.Namespace) -> None:
     from fsae.evaluation.summary import print_summary
 
     print_summary(options.results_dir)
+
+
+def run_inputs(options: argparse.Namespace) -> None:
+    from fsae.evaluation.inputs import run_inputs_benchmark
+
+    run_inputs_benchmark(options.shapes, save=not options.no_save)
+
+
+def run_components(options: argparse.Namespace) -> None:
+    from fsae.evaluation.components import print_components
+
+    print_components(options.run)
+
+
+def run_seeds(options: argparse.Namespace) -> None:
+    from fsae.evaluation.summary import print_seeds
+
+    print_seeds(options.results_dir)
 
 
 def run_intervals(options: argparse.Namespace) -> None:

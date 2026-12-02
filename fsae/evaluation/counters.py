@@ -66,10 +66,14 @@ OPERATION_METRICS = {
 # the sparse operations.
 KERNEL_GROUPS = (
     ("top-k selection", ("topk",)),
+    # The fused encoder computes the encoder product and selects the candidates in one kernel.
+    ("fused encoder", ("encode_tiles", "encode_candidates")),
     (
         "sparse kernels",
         (
             "sparse_decode",
+            "decode_backward",
+            "encode_backward",
             "sparse_dot",
             "scatter_add",
             "selection_keys",

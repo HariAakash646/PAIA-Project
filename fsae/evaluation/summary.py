@@ -25,6 +25,8 @@ SETTINGS = {
     "dead_feature_window": 500,
     "decoder_bias": "mean",
     "unit_norm_decoder": False,
+    # The runs over other seeds are compared by `fsae seeds`.
+    "seed": 42,
 }
 BILLION = 1e9
 JOULES_PER_KWH = 3.6e6
@@ -185,3 +187,89 @@ def print_summary(directory: Path) -> None:
         print(COMPARISON.header())
         for model in pairs:
             print(COMPARISON.row(*comparison_row(model, records[(model, DENSE)], records[(model, KERNELS)])))
+
+
+SEED_TABLE = Table(
+    Column("model", 10),
+    Column("implementation", 14),
+    Column("seeds", 5),
+    Column("EV mean", 7, number(".4f")),
+    Column("EV sd", 6, number(".4f")),
+    Column("EV range", 8, number(".4f")),
+    Column("CE incr mean", 12, number(".4f")),
+    Column("CE incr sd", 10, number(".4f")),
+    Column("dead mean", 9, number(".0f")),
+    Column("dead sd", 7, number(".0f")),
+    Column("dead %", 6, number(".2f")),
+)
+
+
+def seed_records(directory: Path) -> dict[tuple[str, str], dict[int, dict]]:
+    """
+    Returns the newest record of every seed for every base model and implementation, among the runs
+    with SETTINGS other than the seed.
+    """
+    settings = {name: value for name, value in SETTINGS.items() if name != "seed"}
+    runs: dict[tuple[str, str], dict[int, dict]] = {}
+    for path in sorted(directory.glob("*.json")):
+        document = json.loads(path.read_text())
+        parameters = document["parameters"]
+        if any(parameters.get(name) != value for name, value in settings.items()):
+            continue
+        for record in document["records"]:
+            runs.setdefault((record["model"], record["implementation"]), {})[parameters["seed"]] = record
+    return runs
+
+
+def spread(values: list[float]) -> tuple[float, float | None, float | None]:
+    """Returns the mean, the sample standard deviation and the range, or None for one value."""
+    mean = sum(values) / len(values)
+    if len(values) < 2:
+        return mean, None, None
+    variance = sum((value - mean) ** 2 for value in values) / (len(values) - 1)
+    return mean, variance**0.5, max(values) - min(values)
+
+
+def print_seeds(directory: Path) -> None:
+    """
+    Prints the mean and the spread over seeds of the explained variance, the cross-entropy increase
+    and the dead latents of each base model and implementation, then each seed's values.
+    """
+    runs = seed_records(directory)
+    if not runs:
+        raise SystemExit(f"no training results in {directory}")
+    print(SEED_TABLE.header())
+    for model in MODELS:
+        for implementation in ORDER:
+            seeds = runs.get((model, implementation))
+            if not seeds:
+                continue
+            qualities = [quality(record) for record in seeds.values()]
+            variances = [variance for variance, _ in qualities if variance is not None]
+            increases = [increase for _, increase in qualities if increase is not None]
+            dead = [record["dead_latents"] for record in seeds.values()]
+            d_sae = next(iter(seeds.values()))["d_sae"]
+            ev = spread(variances) if variances else (None, None, None)
+            ce = spread(increases) if increases else (None, None, None)
+            dead_mean, dead_sd, _ = spread(dead)
+            print(
+                SEED_TABLE.row(
+                    model,
+                    implementation,
+                    len(seeds),
+                    *ev,
+                    ce[0],
+                    ce[1],
+                    dead_mean,
+                    dead_sd,
+                    100 * dead_mean / d_sae,
+                )
+            )
+    print("\nper seed: explained variance, cross-entropy increase, dead latents")
+    for (model, implementation), seeds in sorted(runs.items()):
+        values = ", ".join(
+            f"{seed}: {quality(record)[0]:.4f} {quality(record)[1]:.4f} {record['dead_latents']}"
+            for seed, record in sorted(seeds.items())
+            if quality(record)[0] is not None and quality(record)[1] is not None
+        )
+        print(f"  {model} {implementation}: {values}")
