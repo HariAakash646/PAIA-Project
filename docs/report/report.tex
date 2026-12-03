@@ -69,137 +69,79 @@
 \maketitle
 
 \begin{abstract}
-A sparse autoencoder (SAE) rewrites each activation of a language model as a sparse combination of
-latents from a large learned dictionary. Interpretability research trains hundreds
-of SAEs for one language model, one for each layer and width. In the common TopK SAE, only the $k$
-largest of the $n$ latents of each token are nonzero, fewer than two in a thousand in our SAEs. However, the
-standard training step computes all $n$ latents and multiplies their zeros in five of its six matrix
-products. We rebuild the training step of the \code{sae\_lens} library around kernels that skip these
-zeros. In the forward pass, a fused encoder selects the largest scores of each tile of the
-encoder product before the scores leave the chip. In the backward pass, two fused kernels compute the
-gradients of each layer in one pass over the selected latents. We test our step on TopK SAEs of four
-Gemma~3 and Qwen3 models on an RTX 2080 Ti. It is 2.90 to 3.10 times faster than the compiled dense step
-and uses about a third of the energy. It is 1.4 to 2.1 times faster than a step with the sparse kernels of
-OpenAI, and 2.8 times faster than the compiled step on an L40S. SAEs trained with our kernels have the same explained variance as densely
-trained SAEs to within 0.0006, which is about the spread between seeds.
+In a TopK sparse autoencoder (SAE), only $k$ of the $n$ latents per token are nonzero. Five of
+the six matrix products in the standard training step contain these zeros. With a fused encoder in the
+training step of \code{sae\_lens}, we select the largest scores of each tile on the chip. With a check, we mark each token whose top $k$ can be incomplete and compute it again densely. Our selection therefore
+equals a dense top-$k$ up to rounding. With two fused backward kernels, we compute the weight gradients
+in one pass. On four SAEs on an RTX 2080 Ti, our step is 2.90 to 3.10 times faster than the compiled
+step. For runs from the same seed, the explained variance of our SAEs is within 0.0003 of the
+dense SAEs. On an L40S and an RTX 4090, our step is 2.45 to 2.84 times faster than the compiled step.
 \end{abstract}
 
 \section{Introduction}\label{sec:intro}
 
-Language models represent more features than their layers have dimensions, so the features overlap as
-directions in activation space. \citet{elhage2022} call this property superposition. To recover the
-features, a sparse autoencoder (SAE) learns an overcomplete dictionary and rewrites each activation as a sparse
-combination of its entries, called latents~\citep{cunningham2023}. Interpretability work trains SAEs in
-large suites, one for every layer, site and width. Gemma Scope alone released more than 400 SAEs and
-used more than a fifth of the training compute of GPT-3~\citep{lieberum2024}.
+According to \citet{elhage2022}, a language model contains more features than its layers have dimensions,
+so the features overlap as directions in activation space. \citet{cunningham2023} recover these features
+with a sparse autoencoder (SAE). In the SAE of a one-layer transformer, \citet{bricken2023} found
+features that each respond to one context, such as text in Arabic script or DNA sequences.
+Interpretability researchers train SAEs in large suites, one for every
+layer, site and width. For Gemma Scope alone, \citet{lieberum2024} released more than 400 SAEs and used
+more than a fifth of the training compute of GPT-3.
 
-Each of these SAEs trains for many steps, so the cost of a suite depends on the time of one training
-step. In a TopK SAE, only
-the $k$ largest of the $n$ latents of each token are nonzero~\citep{gao2024}. For the SAE of
-Qwen3 0.6B in this work, $n = 32{,}768$ and $k = 32$, so one latent in a thousand is active. However,
-the TopK step of \code{sae\_lens}~\citep{saelens} computes all $n$ latents and stores them as a dense
-table with zeros outside the top $k$. It then multiplies that table in both passes. \citet{gao2024}
-released kernels that make the decoder side sparse. With their kernels, the encoder product and the
-selection still write and read a table of all $n$ scores for every token. For Qwen3 0.6B, this table
-has 512~MiB per batch.
+The cost of a suite therefore depends on the time of one training step. In a TopK SAE, only the $k$
+largest of the $n$ latents of each token are nonzero~\citep{gao2024}. For the SAE of Qwen3 0.6B in this
+work, $n = 32{,}768$ and $k = 32$, so one latent in a thousand is active. However, in the TopK step of
+\code{sae\_lens}~\citep{saelens}, the latents are a dense table of all $n$ values, with zeros outside the
+top $k$. \citet{gao2024} released kernels with sparse operations for the decoder side. With their
+kernels, the encoder product and the selection still use a table of all $n$ scores for every token in GPU
+memory. For Qwen3 0.6B, this table has 512~MiB per batch.
 
-We rebuild the training step of \code{sae\_lens} around kernels that skip the zeros in five of the six
-products. The step also never writes the table of all scores to GPU memory.
+We rebuild the training step of \code{sae\_lens} with kernels that have no multiplications by the zeros in
+five of the six products. We also never write the table of all scores to GPU memory.
 Our contributions are these.
 \begin{enumerate}
-  \item A fused encoder computes the encoder product and selects, for each token, the $T$ largest scores
-    of each tile of 128 latents. No table of all scores reaches GPU memory. A check marks every token
-    whose top $k$ a tile can hide, and the step recomputes that token densely. Every token therefore gets
-    the same $k$ largest values as with a dense top-$k$, up to the rounding of the product
+  \item With a fused encoder, we compute the encoder product and select, for each token, the $T$ largest
+    scores of each tile of 128 latents. With a check, we mark every token for which a tile can contain a
+    top-$k$ score that we did not select. We compute each marked token again densely. Every token
+    therefore has the same $k$ largest values as with a dense top-$k$, up to the rounding of the product
     (\cref{sec:encoder}).
-  \item Two fused backward kernels compute the gradients of the decoder and of the encoder in one pass
-    each over the selections, sorted by latent once. Each kernel writes each output row once, without
-    atomic additions, so the gradients are the same on every run (\cref{sec:backward}).
-  \item On trained SAEs of four models on an RTX 2080 Ti, the fused step is 2.90 to 3.10 times faster
-    than the compiled dense step and 1.40 to 2.10 times faster than the step with the OpenAI kernels. It
-    uses 2.9 to 3.2 times less energy per step. On an L40S, it is 2.79 to 2.84 times faster than the
-    compiled step. We split each speedup into the parts of the step (\cref{sec:components}). SAEs trained with our
-    kernels are within 0.0006 of the dense SAEs in explained variance, and within 0.0003 for runs from the
-    same seed (\cref{sec:results}).
-  \item We compare two encoder designs, four ways to add the weight gradients, and a decoder that
-    shares weight rows between tokens. We also compare three kinds of input and two GPUs. On a batch of each trained SAE,
-    an encoder with one threshold for all tokens recomputes more than 86\% of the tokens densely
-    (\cref{sec:ablations}).
+  \item With two fused backward kernels, we compute the gradients of the decoder and of the encoder in one
+    pass each over the selections. We write each output row once, without atomic additions, so the
+    gradients are the same on every run (\cref{sec:backward}).
+  \item We measure the step time, the energy and the DRAM traffic of the fused step on four GPUs, and the
+    quality of SAEs trained with it over four seeds (\cref{sec:results}).
 \end{enumerate}
 
 \section{Background}\label{sec:background}
 
 \subsection{TopK Sparse Autoencoders}
 
-An SAE reads the activation $x \in \mathbb{R}^d$ of one layer of a frozen language model. Its encoder
-computes one score per latent, called the pre-activation, and its decoder rebuilds $x$ from the
-latents,
+The input of an SAE is the activation $x \in \mathbb{R}^d$ of one layer of a frozen language model. Its output is a reconstruction $\hat{x}$ of $x$,
 \begin{equation}
   p = x \Wenc + \benc, \qquad z = \mathrm{TopK}(p), \qquad \hat{x} = z \Wdec + \bdec,
   \label{eq:sae}
 \end{equation}
-where $\Wenc \in \mathbb{R}^{d \times n}$ and each of the $n$ rows of $\Wdec$ is one dictionary entry.
-TopK keeps the $k$ largest pre-activations and sets the others to zero, so the decoder needs only $k$
-rows of $\Wdec$ (\cref{fig:topk}). Training lowers the reconstruction error
-$\lVert x - \hat{x} \rVert^2$ over batches of $B = 4096$ tokens.
-
-\begin{figure}[htbp]
-  \centering
-  \begin{tikzpicture}[cell/.style={draw=black!35, minimum width=9mm, minimum height=6.5mm,
-      font=\footnotesize}, chosen/.style={cell, fill=accentlight, draw=accent, font=\footnotesize\bfseries},
-      zero/.style={cell, text=black!30}, row/.style={anchor=east, font=\footnotesize}]
-    \foreach \value [count=\i] in {0.3, -1.2, 2.5, 0.1, 1.7, -0.4, 0.9, 0.0} {
-      \pgfmathsetmacro\x{\i*1.0}
-      \ifnum\i=3 \node[chosen] (p\i) at (\x, 0) {\value};
-      \else\ifnum\i=5 \node[chosen] (p\i) at (\x, 0) {\value};
-      \else \node[cell] (p\i) at (\x, 0) {\value}; \fi\fi
-      \node[font=\scriptsize, text=black!50] at (\x, 0.6) {\i};
-    }
-    \node[row] at (0.4, 0) {pre-activations $p$};
-    \node[row, text=black!50, font=\scriptsize] at (0.4, 0.6) {latent};
-    \foreach \value [count=\i] in {0, 0, 2.5, 0, 1.7, 0, 0, 0} {
-      \pgfmathsetmacro\x{\i*1.0}
-      \ifnum\i=3 \node[chosen] (z\i) at (\x, -1.5) {\value};
-      \else\ifnum\i=5 \node[chosen] (z\i) at (\x, -1.5) {\value};
-      \else \node[zero] (z\i) at (\x, -1.5) {\value}; \fi\fi
-    }
-    \node[row] at (0.4, -1.5) {latents $z$};
-    \draw[flow] (p3) -- node[left, font=\scriptsize] {keep} (z3);
-    \draw[flow] (p5) -- node[right, font=\scriptsize] {keep} (z5);
-    \node[font=\scriptsize, text=black!55, anchor=west, align=left] at (8.6, -0.75) {top-$k$ with $k = 2$:\\ the two largest};
-    \node[kernel, minimum width=5.6cm] (xhat) at (4.0, -3.1)
-      {$\hat{x} = 2.5 \cdot \Wdec[3] + 1.7 \cdot \Wdec[5] + \bdec$};
-    \draw[flow] (z3) -- (z3 |- xhat.north);
-    \draw[flow] (z5) -- (z5 |- xhat.north);
-    \node[font=\scriptsize, text=black!55, anchor=west] at (7.0, -3.1) {2 rows read in place of 8};
-  \end{tikzpicture}
-  \caption{A TopK SAE with $n = 8$ and $k = 2$. The two largest pre-activations become the only
-    nonzero latents, and the decoder needs only their two rows of $\Wdec$.}
-  \label{fig:topk}
-\end{figure}
-
-Training can leave some latents unused. A latent that no token selects for a set number of steps, the
-dead window, gets no gradient, and we call such a latent dead. The AuxK loss of \citet{gao2024} trains the $\kaux$ dead latents with the largest
-pre-activations to rebuild the remaining error $e = x - \hat{x}$, with $\kaux = \min(d/2, |\mathcal{D}|)$
-for the set $\mathcal{D}$ of dead latents. The training loss is
+where $p$ contains the pre-activations and each of the $n$ rows of $\Wdec$ is one dictionary entry. We
+train on batches of $B = 4096$ tokens. If a latent is not in the top $k$ of any token for a set number of steps, we call it dead. This number of steps is the dead window. The AuxK loss of \citet{gao2024} is the error of a
+reconstruction of the remaining error $e = x - \hat{x}$ from the $\kaux$ dead latents with the largest
+pre-activations. Here $\kaux = \min(d/2, |\mathcal{D}|)$, and $\mathcal{D}$ is the set of dead latents.
+The training loss is
 \begin{equation}
   \mathcal{L} = \lVert x - \hat{x} \rVert^2 + \alpha \min\!\left(\frac{|\mathcal{D}|}{d/2}, 1\right)
   \lVert e - \hat{e} \rVert^2, \qquad \hat{e} = \sum_{i \in S_{\mathrm{aux}}} p_i \Wdec[i],
   \label{eq:loss}
 \end{equation}
 where $S_{\mathrm{aux}}$ is the set of the $\kaux$ selected dead latents, and $\alpha = 1$ is the AuxK
-coefficient of \code{sae\_lens}. A step with dead latents
-therefore selects twice, and the second selection has up to $d/2$ latents per token, 512 for
-Qwen3 0.6B against $k = 32$.
+coefficient of \code{sae\_lens}. In a step with dead latents, we therefore select latents twice. The
+second selection has up to $d/2$ latents per token, 512 for Qwen3 0.6B against $k = 32$.
 
 \subsection{Cost of a Step}\label{sec:cost}
 
-One training step runs six matrix products of the same size (\cref{tab:cost}). Only the encoder product
-must stay dense, because the top $k$ of a row depend on every score of the row. The
-other five products involve only the selected latents. A step that skips the zeros therefore does about
-one product of work in place of six. If the six products were the whole step, the largest speedup would
-be $6 / (1 + 5\sigma)$ with $\sigma = k/n$, which is 5.97 for Qwen3 0.6B. \citet{gao2024} derive the
-same limit. The real step also has the AuxK term, the elementwise operations and the optimizer.
+One training step contains six matrix products of the same size (\cref{tab:cost}). Only the encoder
+product must stay dense, because the top $k$ of a row depend on every score of the row. The other five
+products need only the selected latents. For the six products alone, the largest speedup is
+$6 / (1 + 5\sigma)$ with $\sigma = k/n$, which is 5.97 for Qwen3 0.6B. \citet{gao2024} derive the same
+limit. The training step also contains the AuxK term, the elementwise operations and the optimizer.
 
 \begin{table}[htbp]
   \centering
@@ -223,51 +165,24 @@ same limit. The real step also has the AuxK term, the elementwise operations and
   \end{tabular}
 \end{table}
 
-The dense step also moves data that it does not need. It writes and reads a table of $B \times n$ values
-six times per step (\cref{fig:step}). For Qwen3 0.6B, each table has 512~MiB, although all but $k$
-values per token in $z$ and $\partial z$ are zero.
-
-\begin{figure}[htbp]
-  \centering
-\begin{tikzpicture}[node distance=4.5mm and 4.5mm]
-    \node[tensor] (x) {$x$};
-    \node[library, right=of x] (enc) {encoder\\ product};
-    \node[wide, right=of enc] (p) {$p$, $B \times n$};
-    \node[library, right=of p] (topk) {top-$k$};
-    \node[wide, right=of topk] (z) {$z$, $B \times n$};
-    \node[library, right=of z] (dec) {decoder\\ product};
-    \node[tensor, right=of dec] (loss) {$\hat{x}$, loss};
-    \node[tensor, below=9mm of loss] (gx) {$\partial \hat{x}$};
-    \node[library, left=of gx] (decb) {decoder\\ backward};
-    \node[wide, left=of decb] (gz) {$\partial z$, $B \times n$};
-    \node[library, left=of gz] (encb) {encoder\\ backward};
-    \node[tensor, left=of encb] (grads) {$\partial \Wenc$, $\partial \Wdec$,\\ $\partial b$};
-    \node[library, left=of grads] (adam) {Adam};
-    \foreach \a/\b in {x/enc, enc/p, p/topk, topk/z, z/dec, dec/loss, loss/gx, gx/decb, decb/gz,
-      gz/encb, encb/grads, grads/adam}
-      \draw[flow] (\a) -- (\b);
-  \end{tikzpicture}
-  \caption{The dense training step. The top row is the forward pass, and the bottom row is the backward
-    pass and the optimizer. The step writes each rose tensor, of $B \times n$ values, to DRAM\@.}
-  \label{fig:step}
-\end{figure}
-
-A step that skips the zeros needs kernels for the five products that involve only the selected
-latents. These products reduce to three sparse operations (\cref{tab:mapping}). Each operation takes the selected latents $i \in \{1, \dots, n\}^{B \times k}$ and a
-weight matrix with one row per latent.
+We can write the five sparse products with three sparse operations (\cref{tab:mapping}). The inputs of
+each operation are the selected latents $i \in \{1, \dots, n\}^{B \times k}$ and a weight matrix with one
+row per latent.
 \begin{enumerate}
-  \item \code{sparse\_decode} sums the selected rows of each token, scaled by values.
-  \item \code{sparse\_dot} takes the dot product of a token's row with each of its selected rows.
-  \item \code{scatter\_add} adds each token's row, scaled, into every row that the token selected.
+  \item The output of \code{sparse\_decode} is, for each token, the sum of its selected rows, each scaled
+    by a value.
+  \item The output of \code{sparse\_dot} is the dot product of the row of a token with each of the
+    selected rows of that token.
+  \item The output of \code{scatter\_add} is, for each latent, the sum of the scaled rows of the tokens
+    with that latent in their selection.
 \end{enumerate}
-We call
-the step with these three operations, the dense encoder product and \code{torch.topk} the separate
-step, because each gradient runs as a separate kernel.
+The separate step contains these three operations, the dense encoder product and \code{torch.topk}. We
+use this name because we compute each gradient in a separate kernel.
 
 \begin{table}[htbp]
   \centering
-  \caption{The quantities of the separate step and the operations that compute them. Token $t$ selects
-    latent $i_{tj}$ with value $v_{tj}$, and $h_{tj} = (\partial \mathcal{L}/\partial v_{tj}) \cdot
+  \caption{The quantities of the separate step and the operation for each of them. Selection $j$ of token
+    $t$ is latent $i_{tj}$ with value $v_{tj}$, and $h_{tj} = (\partial \mathcal{L}/\partial v_{tj}) \cdot
     \mathbf{1}[v_{tj} > 0]$.}
   \label{tab:mapping}
 \begin{tabular}{lll}
@@ -291,13 +206,13 @@ step, because each gradient runs as a separate kernel.
   \end{tabular}
 \end{table}
 
-The separate step is already faster than the dense step, and two costs remain in it (\cref{tab:stages}).
-Without dead latents, the dense encoder product and \code{torch.topk} take 42\% to 44\% of the kernel
-time. Both of them write or read the full table of scores. With dead latents, the step runs the
-sparse operations again for the AuxK term, with up to $d/2$ selections per token. The sparse kernels then
-take 48\% to 73\% of the kernel time. The largest of them is \code{scatter\_add}, which adds $B\kaux$
-scaled rows into each weight gradient. We therefore fuse the selection into the encoder product, and the additions into the
-weight gradients into the backward products.
+The separate step is already faster than the dense step, but it still has two costs (\cref{tab:stages}).
+Without dead latents, the dense encoder product and \code{torch.topk} are 42\% to 44\% of the kernel
+time. The output of the encoder product and the input of \code{torch.topk} is the full table of scores.
+With dead latents, the step contains the sparse operations a second time for the AuxK term, with up to
+$d/2$ selections per token. The sparse kernels are then 48\% to 73\% of the kernel time. We therefore
+fuse the selection into the encoder product, and the additions into the weight gradients into the
+backward products.
 
 \begin{table}[htbp]
   \centering
@@ -326,28 +241,29 @@ weight gradients into the backward products.
 
 \subsection{Fused Step}\label{sec:fused}
 
-We remove both costs in the fused step, which has no tensor of $B \times n$ values (\cref{fig:fused}).
-Its kernels replace the parts of the separate step in the following way.
+We remove both costs in the fused step, which has no tensor of $B \times n$ values (\cref{fig:fused}). In
+the fused step, we replace the parts of the separate step with our kernels as follows.
 \begin{enumerate}
-  \item The fused encoder replaces the dense encoder product, the \code{torch.topk} over all scores, and
-    the \code{sparse\_dot} that computed the selected values again. It writes a small table of candidate
-    scores, and \code{torch.topk} selects the top $k$ from the candidates.
-  \item \code{sparse\_decode} computes the reconstruction $\hat{x}$ and, from $\Wenc^\top$, the input
-    gradient $\partial x$.
-  \item The fused decoder backward replaces \code{sparse\_dot} and \code{scatter\_add} of the decoder.
-    It computes the latent gradient $\partial v$ and the decoder weight gradient.
-  \item The fused encoder backward replaces \code{scatter\_add} and \code{index\_add\_} of the encoder.
-    It computes the encoder weight gradient and the bias gradient.
+  \item We replace the dense encoder product, the \code{torch.topk} over all scores, and the
+    \code{sparse\_dot} for the second computation of the selected values with the fused encoder. The
+    output of the fused encoder is a small table of candidate scores. We select the top $k$ from the
+    candidates with \code{torch.topk}.
+  \item We compute the reconstruction $\hat{x}$ and, from $\Wenc^\top$, the input gradient $\partial x$
+    with \code{sparse\_decode}.
+  \item We replace the \code{sparse\_dot} and the \code{scatter\_add} of the decoder with the fused decoder
+    backward. With it, we compute the latent gradient $\partial v$ and the decoder weight gradient.
+  \item We replace the \code{scatter\_add} and the \code{index\_add\_} of the encoder with the fused
+    encoder backward. With it, we compute the encoder weight gradient and the bias gradient.
 \end{enumerate}
-For the AuxK term, the step runs \code{sparse\_decode} and both backward kernels a second time with the
-dead latents of $S_{\mathrm{aux}}$. The \code{sae\_lens} trainer reads the latents to count how often each latent fires.
-The fused step returns a PyTorch sparse tensor to it in place of a $B \times n$ table.
+For the AuxK term, we run \code{sparse\_decode} and both backward kernels a second time on the dead
+latents of $S_{\mathrm{aux}}$. The \code{sae\_lens} trainer needs the latents to count how often each
+latent is selected. We give the trainer a PyTorch sparse tensor in place of a $B \times n$ table.
 
 \begin{figure}[htbp]
   \centering
 \begin{tikzpicture}[node distance=4.5mm and 4.5mm]
     \node[tensor] (x) {$x$};
-    \node[kernel, right=of x] (k1) {fused encoder:\\ product and top $T$ per tile};
+    \node[kernel, right=of x] (k1) {fused encoder,\\ product and top $T$ per tile};
     \node[tensor, right=of k1] (c) {candidates,\\ $B \times nT/128$};
     \node[library, right=of c] (topk) {\code{torch.topk}};
     \node[tensor, right=of topk] (v) {$v$, $B \times k$};
@@ -365,90 +281,35 @@ The fused step returns a PyTorch sparse tensor to it in place of a $B \times n$ 
       relu/k4, k4/genc, relu/dx, dx/gin}
       \draw[flow] (\a) -- (\b);
   \end{tikzpicture}
-  \caption{The fused step. Pink boxes are kernels written here, and grey boxes are PyTorch calls. One sort
-    of the selections by latent serves both fused backward kernels.}
+  \caption{The fused step. Pink boxes are kernels that we wrote, and grey boxes are PyTorch calls. We sort
+    the selections by latent once for both fused backward kernels.}
   \label{fig:fused}
 \end{figure}
 
 \subsection{Fused Encoder}\label{sec:encoder}
 
-\subsubsection{Tiles}
+\subsubsection{Tiles and Threshold Selection}\label{sec:threshold}
 
-The fused encoder computes the encoder product and selects from its scores in one kernel, so the scores
-never reach DRAM\@. A fast matrix product gives each block one tile of 128 tokens by 128 latents
-(\cref{fig:tiles}). The $n$ scores of one token are therefore spread over $n/128$ blocks, 256 blocks for
-$n = 32{,}768$, and no block holds all of them. A top-$k$ needs all the scores of a row. If one block
-computed a whole row, every block would load all of $\Wenc$ for each group of tokens, and the product
-would be slow. Each block must therefore select from a part of each row.
-
-\begin{figure}[htbp]
-  \centering
-\begin{tikzpicture}[cell/.style={draw=black!45, minimum width=17mm, minimum height=9mm,
-      align=center}]
-    \foreach \row/\fill in {0/accentlight, 1/black!4} {
-      \node[cell, fill=\fill] at (0, -\row) {block\\ ($\the\numexpr\row+1\relax$, 1)};
-      \node[cell, fill=\fill] at (1.9, -\row) {block\\ ($\the\numexpr\row+1\relax$, 2)};
-      \node at (3.4, -\row) {$\cdots$};
-      \node[cell, fill=\fill] at (4.9, -\row) {block\\ ($\the\numexpr\row+1\relax$, 256)};
-    }
-    \node[anchor=west] at (6.0, 0) {tokens 1 to 128};
-    \node[anchor=west] at (6.0, -1) {tokens 129 to 256};
-    \node at (2.45, -1.85) {latents 1 to 32,768, in tiles of 128};
-  \end{tikzpicture}
-  \caption{The tiles of the encoder product for $n = 32{,}768$. The scores of tokens 1 to 128 are
-    spread over 256 blocks, so no block alone can find the top $k$ of a token.}
-  \label{fig:tiles}
-\end{figure}
-
-\subsubsection{Threshold Selection}\label{sec:threshold}
+In the fused encoder, we compute the encoder product and select from its scores in one kernel, so the
+scores are never in DRAM\@. In a fast matrix product, each block has one tile of 128 tokens by 128
+latents. The $n$ scores of one token are therefore spread over $n/128$ blocks, and no block has all of
+them. If one block has a whole row, every block must load all of $\Wenc$ for each group of tokens, and
+the product is slow. We must therefore select from a part of each row in each block.
 
 A simple way to select from part of a row is one threshold $\tau$ for all tokens. In the threshold
-encoder, each block writes the scores of its tile above $\tau$ to a buffer of $4k$ slots per token. An
-atomic counter per token gives the next free slot. A token with at least $k$ scores
-above $\tau$ has its whole top $k$ above $\tau$, so the $k$ largest values in the buffer are its top $k$.
-The step recomputes densely every token with fewer than $k$ or more than $4k$ candidates, which we call
-the fallback. The weights change little between steps. The threshold for the next step is therefore
-the 2\% quantile of the $k$-th largest values of the current step.
-
-One threshold suits only tokens whose scores have a similar size (\cref{fig:threshold}). Take a threshold low enough to leave $k$ candidates
-for a token with small scores. It leaves far more than $4k$ candidates for a token with large scores,
-and the buffer of that token overflows. Each such token falls back to the dense product.
-
-\begin{figure}[htbp]
-  \centering
-  \begin{tikzpicture}[x=3cm, y=1cm, dot/.style={circle, inner sep=1.3pt}]
-    \draw[-{Stealth[length=3pt]}, black!50] (0, -2.2) -- (3.6, -2.2) node[right, font=\scriptsize] {value};
-    \foreach \x/\l in {0/0, 1/1, 2/2, 3/3} \node[font=\scriptsize, text=black!55] at (\x, -2.45) {\l};
-    % Token A: 32 small values, the 32nd largest at 0.5.
-    \node[anchor=east, font=\footnotesize] at (-0.1, 0) {token A};
-    \foreach \x in {0.50,0.56,0.62,0.68,0.74,0.80,0.86,0.92,0.98,1.04} \node[dot, fill=accent!75] at (\x, 0) {};
-    \foreach \x in {0.05,0.12,0.19,0.26,0.33,0.40} \node[dot, fill=accentlight] at (\x, 0) {};
-    \draw[accent, thick] (0.5, 0.3) -- (0.5, -0.3) node[below right, font=\scriptsize, text=accent] {32nd largest};
-    % Token B: large values, the 32nd largest at 3.0.
-    \node[anchor=east, font=\footnotesize] at (-0.1, -1.2) {token B};
-    \foreach \x in {3.00,3.08,3.16,3.24,3.32,3.40} \node[dot, fill=plum!75] at (\x, -1.2) {};
-    \foreach \x in {0.55,0.75,0.95,1.15,1.35,1.55,1.75,1.95,2.15,2.35,2.55,2.75,2.90}
-      \node[dot, fill=plum!75] at (\x, -1.2) {};
-    \foreach \x in {0.10,0.25,0.40} \node[dot, fill=plum!30] at (\x, -1.2) {};
-    \draw[plum, thick] (3.0, -1.5) -- (3.0, -0.9) node[above, font=\scriptsize] {32nd largest};
-    % The threshold.
-    \draw[plum, very thick, dashed] (0.45, 0.8) -- (0.45, -1.9);
-    \node[font=\scriptsize, text=plum, anchor=west] at (0.47, 0.75) {threshold 0.45};
-    \node[anchor=west, font=\scriptsize, align=left] at (3.7, 0) {32 values above,\\ fits in 128 slots};
-    \node[anchor=west, font=\scriptsize, align=left] at (3.7, -1.2) {700 values above,\\ overflows 128 slots};
-  \end{tikzpicture}
-  \caption{One threshold for two tokens with $k = 32$, with made-up values. Each dot stands for many
-    pre-activations, and the darker dots lie above the threshold.}
-  \label{fig:threshold}
-\end{figure}
+encoder, we write the scores of each tile above $\tau$ to a buffer of $4k$ slots per token. We compute
+every token with fewer than $k$ or more than $4k$ candidates again densely, and we call this the
+fallback. One threshold is correct only for tokens whose scores have a similar size
+(\cref{app:threshold}). On one batch of each trained SAE, more than 86\% of the tokens have a fallback
+with this encoder (\cref{sec:ablations}).
 
 \subsubsection{Per-Tile Selection}\label{sec:per-tile}
 
-The per-tile encoder selects, for every token, the $T$ largest scores of each tile of 128 latents. We
-call these scores the candidates of the token. The per-tile encoder needs no threshold, and every token
-has the same number of candidates, $Tn/128$, whatever the size of its scores. Then \code{torch.topk}
-selects the $k$ largest candidates. A score of the true top $k$ is missing from the candidates only if its
-tile has more than $T$ scores of the top $k$. The example below follows two tokens through the selection.
+With the per-tile encoder, we select, for every token, the $T$ largest scores of each tile of 128
+latents. We call these scores the candidates of the token. The per-tile encoder needs no threshold, and
+every token has the same number of candidates, $Tn/128$, whatever the size of its scores. Then we select
+the $k$ largest candidates with \code{torch.topk}. A score of the true top $k$ is not among the
+candidates only if its tile has more than $T$ scores of the top $k$.
 
 \begin{figure}[htbp]
   \centering
@@ -483,29 +344,31 @@ tile has more than $T$ scores of the top $k$. The example below follows two toke
 In \cref{fig:per-tile}, $T = 2$ and $k = 3$. The candidates of token A are 9, 4, 7, 1, 3, 2, 8 and 6, two
 from each tile. The three largest candidates are 9, 8 and 7, so
 the 3rd largest candidate is 7. The smallest candidates of the four tiles are 4, 1, 2 and 6, and all of
-them are below 7. Token A therefore passes the check, and 9, 8 and 7 are its true top 3.
+them are below 7. We therefore do not mark token A, and 9, 8 and 7 are its true top 3.
 
 The candidates of token B are 9, 8, 4, 1, 3, 2, 2 and 1, two from each tile. The three largest candidates are 9, 8 and 4, so the 3rd largest candidate is 4. The smallest
-candidate of tile 1 is 8, which is at least 4. Token B therefore fails the check, and the step recomputes
-it densely. The true top 3 of token B are 9, 8 and 7, and the value 7 of tile 1 is not a candidate.
+candidate of tile 1 is 8, which is at least 4. We therefore mark token B and compute it again densely.
+The true top 3 of token B are 9, 8 and 7, and the value 7 of tile 1 is not a candidate.
 \end{example}
 
-The check marks a token if the smallest candidate of any of its tiles is at least its $k$-th largest
-candidate. This check finds every token whose candidates do not contain its whole top $k$. Suppose that
-tile $j$ has a score $u$ of the true top $k$ that is not a candidate. Then each of the $T$ candidates of
-tile $j$ is at least $u$. The candidates contain at most $k - 1$ values of the true top $k$, because $u$ is
-not among them. The $k$-th largest candidate is therefore at most the true $k$-th largest score, which is
-at most $u$. The smallest candidate of tile $j$ is then at least the $k$-th largest candidate, and the check
-marks the token. A token that passes the check therefore gets the same $k$ largest values as a dense
+In the check, we mark a token if the smallest candidate of any of its tiles is at least its $k$-th
+largest candidate. With this check, we mark every token whose candidates do not contain its whole top
+$k$.
+
+Suppose that tile $j$ has a score $u$ of the true top $k$ that is not a candidate. Then each of the $T$
+candidates of tile $j$ is at least $u$. The candidates contain at most $k - 1$ values of the true top $k$,
+because $u$ is not among them. The $k$-th largest candidate is therefore at most the true $k$-th largest
+score, which is at most $u$. The smallest candidate of tile $j$ is then at least the $k$-th largest
+candidate, and we mark the token. An unmarked token therefore has the same $k$ largest values as a dense
 top-$k$.
 
 \subsubsection{Candidates per Tile}
 
-We choose $T$ so that the fallback is rare. Suppose that a token's top $k$ fall into the $n/128$ tiles
-independently. Then the number in one tile has a Poisson distribution with mean
+We choose $T$ so that the fallback is rare. Suppose that the top $k$ of a token are in the $n/128$ tiles
+independently of each other. Then the number in one tile has a Poisson distribution with mean
 $\lambda = k / (n/128)$. $T$ is the smallest value for which $n/128$ times $P(X \geq T)$ is below
 $10^{-4}$. This product is an upper bound on the probability that any tile of a token has $T$ or more
-of its top $k$. \Cref{tab:keep} contains the values.
+of its top $k$. The values are in \cref{tab:keep}.
 
 \begin{example}
 For Qwen3 0.6B, $k = 32$ and $n/128 = 256$, so $\lambda = 0.125$. For $T = 4$,
@@ -532,38 +395,39 @@ candidates in place of 32,768 scores. The candidate table has 40~MiB in place of
   \end{tabular}
 \end{table}
 
-We tested the assumption on the last training batch of each trained SAE (\cref{tab:inputs}). The uneven
-popularity of the latents does not break it in these batches. The share of pairs of a token and a tile with at least two of the token's
-top $k$ is 0.5\% to 2.6\%, within 8\% of the Poisson value on every SAE. No tile holds $T$ or more of a
-token's top $k$ in any of the four batches of 4096 tokens, so no token falls back. The most that one tile
-holds is $T - 1$. The model predicts that between 0.05 and 0.3 of the 4096 tokens fall back. Over the 500 logged steps of each
-training run, the mean number of tokens that fall back per step is 0.01 to 0.61 (\cref{tab:fallback}). This
-is below the model on three SAEs and about twice the model on Qwen3 1.7B, where it is at most 9 tokens.
+We tested the assumption on the last training batch of each trained SAE (\cref{tab:inputs}). In these
+batches, the assumption is still approximately correct, although the popularity of the latents is
+uneven. The share of pairs of a token and a tile with at least two of the top $k$ of the token is 0.5\%
+to 2.6\%. On every SAE, this share is within 8\% of the Poisson value. In the four batches of 4096
+tokens, no tile has $T$ or more of the top $k$ of a token. No token therefore has a fallback.
 
-The training batches come from the same text as the training. We therefore also tested the model on 20 new
-batches of 4096 tokens per SAE from the validation split, which the base model computes. Over these
-batches, the share of pairs with at least two of a token's top $k$ stays within 3\% of its mean in every batch.
-Its mean is within 2\% of the Poisson value on three SAEs and 10\% below it on Gemma~3 1B. In these
-81,920 tokens per SAE, 0, 2, 1 and 3 tokens fall back on the four SAEs, at most 2 in one batch. The
-model predicts 1.0, 4.8, 3.0 and 5.7 tokens. A tile holds $T$ of a token's top $k$ only on Qwen3 1.7B.
+Under the model, the expected number of fallbacks in a batch of 4096 tokens is 0.05 to 0.3. Over the 500
+logged steps of each training run, the mean number of fallbacks per step is 0.01 to 0.61
+(\cref{tab:fallback}). This number is less than the expected number on three SAEs. On Qwen3 1.7B, it is
+about twice the expected number, and the largest number in one step is 9 tokens. We also tested the
+model on validation batches (\cref{app:threshold}).
 
-The AuxK loss needs the $\kaux$ largest scores among the dead latents, from the same product. The kernel
-takes a mask of the dead latents. It writes the $T_{\mathrm{aux}}$ largest scores of dead latents of each
-tile to a second table. We choose $T_{\mathrm{aux}}$ with the same Poisson rule, from the mean of the
-tile with the most dead latents. Sometimes $T_{\mathrm{aux}}$ is at least the number of dead latents in every
-tile. Then the kernel writes every dead score to the table, and the step skips the check. The AuxK term then needs no second
-product over the columns of the dead latents.
+The AuxK loss needs the $\kaux$ largest scores of the dead latents, from the same product. One input of
+the kernel is a mask of the dead latents. We write the $T_{\mathrm{aux}}$ largest scores of the dead
+latents of each tile to a second table. We choose $T_{\mathrm{aux}}$ with the same Poisson rule, from the
+mean of the tile with the most dead latents. Sometimes $T_{\mathrm{aux}}$ is at least the number of dead
+latents in every tile. Then we write every dead score to the table, and we skip the check. The AuxK term
+then needs no second product over the columns of the dead latents.
 
 \subsubsection{Kernel Design}
 
 CUTLASS~\citep{cutlass} is NVIDIA's library of templates for matrix products. The fused encoder is its
-32-bit SIMT product with a new final stage, called the epilogue (\cref{fig:k1-algorithm}).
-SIMT products run on the ordinary arithmetic units, so the kernel needs no tensor cores. Each block
-computes a $128 \times 128$ tile with 8 warps of $32 \times 64$ values each. After the main loop, the
-warps store the tile into 64~KiB of shared memory, which the main loop no longer uses. Warp $w$ then
-selects from rows $w$, $w + 8$ and so on. Each of its 32 threads holds 4 of the row's 128 scores. The warp
-finds the largest score with warp shuffles, which pass register values between its threads. It removes
-that score and repeats this $T$ times.
+32-bit SIMT product with a new final stage, called the epilogue (\cref{fig:k1-algorithm}). SIMT products
+use the ordinary arithmetic units, so the kernel needs no tensor cores. Each block has a $128 \times 128$
+tile, and each of its 8 warps has $32 \times 64$ values. After the main loop, we store the tile in
+64~KiB of shared memory that is free after the main loop.
+
+We then select from rows $w$, $w + 8$ and so on with warp $w$. Each of its 32 threads has 4 of the 128
+scores of a row. We get the largest score with warp shuffles, which are instructions for the exchange
+of register values between the threads of a warp. We remove that score and do this $T$ times. In the
+epilogue, we also add the bias. If two scores are equal, we select the smaller latent. On a Pascal GPU, a
+block has at most 48~KiB of shared memory. On such GPUs, we move the tile through shared memory in two
+passes of 64 rows.
 
 \begin{figure}[htbp]
   \centering
@@ -578,8 +442,8 @@ that score and repeats this $T$ times.
     % One tile in shared memory, with one token's row.
     \draw[fill=accentlight, draw=accent] (4.6, 0.2) rectangle (6.6, -1.8);
     \fill[accent!55] (4.6, -0.55) rectangle (6.6, -0.75);
-    \node[lab] at (5.6, 0.45) {one tile: 128 tokens $\times$ 128 latents};
-    \node[lab] at (5.6, -2.05) {one warp takes one row};
+    \node[lab] at (5.6, 0.45) {one tile, 128 tokens $\times$ 128 latents};
+    \node[lab] at (5.6, -2.05) {one warp for each row};
     \draw[zoom] (2*0.42+0.42, -1*0.42) -- (4.6, 0.2);
     \draw[zoom] (2*0.42+0.42, -2*0.42) -- (4.6, -1.8);
     % The row's 128 scores as bars, with the top T kept.
@@ -603,20 +467,13 @@ that score and repeats this $T$ times.
     \node[library, font=\scriptsize] at (12.75, -1.65) {top $k$ of the candidates};
     \draw[flow, accent] (10.6, -0.6) -- (11.15, -0.45);
   \end{tikzpicture}
-  \caption{The fused encoder. The product computes one tile of scores at a time on the chip. A warp selects
-    the $T$ largest scores of each row of the tile, and \code{torch.topk} selects from all candidates.}
+  \caption{The fused encoder. We compute one tile of scores at a time on the chip. With a warp, we select
+    the $T$ largest scores of each row of the tile. Then we select from all candidates with
+    \code{torch.topk}.}
   \label{fig:k1-algorithm}
 \end{figure}
 
-The epilogue also adds the bias, and it multiplies by the norms of the decoder rows when \code{sae\_lens}
-scales the scores by them. Ties go to the smaller latent. Neighbouring blocks take neighbouring tiles of
-tokens for the same tile of latents. They read the same weight tiles at about the same time, so their
-repeated reads of a weight tile can come from the L2 cache. A block of a Pascal GPU can use at most 48~KiB of shared memory. On such GPUs,
-the kernel moves the tile through shared memory in two passes of 64 rows.
-
 \subsection{Fused Backward Kernels}\label{sec:backward}
-
-\subsubsection{Gradients}
 
 The backward pass of the decoder needs two gradients for every selection $(t, j)$ with latent
 $r = i_{tj}$,
@@ -625,32 +482,30 @@ $r = i_{tj}$,
   \frac{\partial \mathcal{L}}{\partial \Wdec[r]} = \sum_{(t, j)\,:\, i_{tj} = r} v_{tj}\, g_t,
   \label{eq:decoder-backward}
 \end{equation}
-where $g_t$ is the gradient of $\hat{x}_t$. Both gradients depend only on the weight row $\Wdec[r]$ and on the
-gradient rows of the tokens that select $r$. The backward pass of the encoder needs the weight and bias gradients,
+where $g_t$ is the gradient of $\hat{x}_t$. Both gradients depend only on the weight row $\Wdec[r]$ and on
+the gradient rows of the tokens with latent $r$ in their selection. The backward pass of the encoder needs
+the weight and bias gradients,
 \begin{equation}
   \frac{\partial \mathcal{L}}{\partial \Wenc^\top[r]} = \sum_{(t, j)\,:\, i_{tj} = r} h_{tj}\, x_t,
   \qquad
   \frac{\partial \mathcal{L}}{\partial \benc[r]} = \sum_{(t, j)\,:\, i_{tj} = r} h_{tj},
   \label{eq:encoder-backward}
 \end{equation}
-which sum over the same selections. The input gradient $\partial x_t = \sum_j h_{tj} \Wenc^\top[i_{tj}]$
-is also needed, because $x$ is the input minus $\bdec$, so the gradient of $\bdec$ passes through it.
-\code{sparse\_decode} computes it.
+which are sums over the same selections. In the separate step, we read one weight row for every
+selection in \code{sparse\_dot}, $Bk$ rows in all. Then we read the gradient rows a second time in
+\code{scatter\_add} to add them.
 
-For each weight gradient, a kernel adds $Bk$ scaled rows into $n$ rows, and many tokens select the
-same latent. In the separate step, \code{sparse\_dot} reads one weight row for every selection, $Bk$ rows in all. Then
-\code{scatter\_add} reads the gradient rows a second time to add them.
+In the fused backward kernels, we read each weight row once. We sort the $Bk$ selections by latent once,
+with a radix sort of CUB~\citep{cub}, NVIDIA's library of parallel primitives. The run of a latent is its
+consecutive selections after the sort. We give the run of each latent to one block
+(\cref{fig:k3-algorithm}). In the fused decoder backward, we hold row $\Wdec[r]$ in the registers of the
+block for latent $r$, so we read the row once.
 
-\subsubsection{Sorted Walk}
-
-The fused backward kernels read each weight row once. They sort the $Bk$ selections by latent once, with a radix sort of
-CUB~\citep{cub}, NVIDIA's library of parallel primitives. Then one block walks the run of each latent
-(\cref{fig:k3-algorithm}). In the fused decoder backward, the block for latent $r$ holds row $\Wdec[r]$ in
-registers, so it reads the row once. For each selection of $r$, each thread reads its columns of $g_t$,
-adds $v_{tj} g_t$ into its columns of the weight gradient, and adds $g_t \cdot \Wdec[r]$ into a partial dot
-product. A warp shuffle sums the partial dot products, and the block writes each value gradient and the
-weight gradient row once. The fused encoder backward walks the same runs for
-\cref{eq:encoder-backward}, because the decoder and the encoder select the same latents.
+Each thread of the block has some columns. For each selection of $r$, we read $g_t$ in these columns and
+add $v_{tj} g_t$ into the same columns of the weight gradient. We also add the products of $g_t$ and
+$\Wdec[r]$ in these columns into a partial dot product. We sum the partial dot products with a warp
+shuffle. We write each value gradient and the weight gradient row once. In the fused encoder backward, we
+use the same runs for \cref{eq:encoder-backward}.
 
 \begin{figure}[htbp]
   \centering
@@ -673,7 +528,7 @@ weight gradient row once. The fused encoder backward walks the same runs for
     \draw[decorate, decoration={brace, amplitude=3pt, mirror}, accent] (4.85, -1.1) -- (6.75, -1.1)
       node[midway, below=3pt, lab, text=accent] {run of 7};
     \node[lab] at (4.85, 0.95) {sorted by latent, once};
-    % One block per run: the weight row is loaded once and serves every selection.
+    % One block per run: we load the weight row once for every selection.
     \node[strip, fill=accent!70] (w) at (9.4, 0.5) {};
     \node[lab, anchor=east] at (8.15, 0.5) {$\Wdec[7]$};
     \foreach \t/\y in {1/-0.2, 3/-0.65, 4/-1.1} {
@@ -690,121 +545,26 @@ weight gradient row once. The fused encoder backward walks the same runs for
     \draw[flow, accent] (6.95, -0.75) -- (7.45, -0.75);
     \draw[flow, black!50] (2.0, -0.75) -- (3.25, -0.75);
   \end{tikzpicture}
-  \caption{The fused decoder backward for five tokens. After one sort, the block for latent 7 loads
-    $\Wdec[7]$ once, computes $\partial v$ for tokens 1, 3 and 4, and writes $\partial \Wdec[7]$ once.}
+  \caption{The fused decoder backward for five tokens. After one sort, we load $\Wdec[7]$ once in the block
+    for latent 7. In the same block, we compute $\partial v$ for tokens 1, 3 and 4 and write
+    $\partial \Wdec[7]$ once.}
   \label{fig:k3-algorithm}
 \end{figure}
 
-\begin{example}
-Take $d = 2$ and the run of latent 7 in \cref{fig:k3-algorithm}, with $\Wdec[7] = (3, 1)$. Tokens 1, 3
-and 4 select latent 7 with values 2.0, 0.5 and 1.0. Their gradient rows are $g_1 = (1, 0)$,
-$g_3 = (0, 2)$ and $g_4 = (1, 1)$. The block reads $\Wdec[7]$ once and computes the value gradients
-$\langle g_1, \Wdec[7] \rangle = 3$, $\langle g_3, \Wdec[7] \rangle = 2$ and
-$\langle g_4, \Wdec[7] \rangle = 4$. In the same pass it sums
-$2.0 \cdot (1, 0) + 0.5 \cdot (0, 2) + 1.0 \cdot (1, 1) = (3, 2)$ and writes $\partial \Wdec[7] = (3, 2)$
-once. In the separate step, \code{sparse\_dot} reads $\Wdec[7]$ three times, and \code{scatter\_add}
-reads the three gradient rows again.
-\end{example}
-
-The sorted walk needs no atomic additions, because one block owns each output row. Each kernel adds the
-terms of each output in the order of the sort, so the gradients are the same on every run.
-
-\subsubsection{Accumulation Strategies}\label{sec:strategies}
-
-With the sort, each latent has one block, so the block of a popular latent does much more work than
-the others. We built three other ways to share the additions between blocks, called accumulation
-strategies (\cref{fig:strategy}).
-\begin{enumerate}
-  \item The atomic strategy needs no sort. Block $t$ holds the gradient row of token $t$ and adds each
-    scaled row into the weight gradient with atomic additions. The blocks of the tokens that select a
-    popular latent wait for each other, and the order of the additions changes between runs.
-  \item The range strategy groups the selections by ranges of neighbouring latents with one counting
-    pass in place of a radix sort. Block $b$ sums the rows of range $b$ in shared memory. The weight rows
-    of a range do not fit in shared memory next to its gradient rows. Each selection therefore reads its
-    weight row from DRAM\@.
-  \item The chunk strategy cuts the sorted selections into chunks of 256, one per block, whatever their
-    latents, which is the nonzero splitting of \citet{merrill2016}. If the run of a latent
-    crosses a chunk boundary, each block writes a partial row. A second small kernel adds the partial
-    rows in block order, as in their merge-based method.
-\end{enumerate}
-
-\begin{figure}[htbp]
-  \centering
-\begin{tikzpicture}[sel/.style={draw=black!40, minimum width=5mm, minimum height=5mm,
-      font=\scriptsize, inner sep=0pt}, lab/.style={anchor=east, font=\footnotesize},
-      note/.style={anchor=west, font=\scriptsize, text=black!65, align=left}]
-    % The selections of six tokens sorted by latent. Latent 7 is popular.
-    \def\latents{2,7,7,7,7,7,7,7,7,9,9,12}
-    \node[lab] at (-0.2, 0) {sorted selections};
-    \foreach \l [count=\i] in \latents \node[sel, fill=black!5] (s\i) at (\i*0.55, 0) {\l};
-    \node[note] at (7.0, 0) {each box is one selection,\\ labelled by its latent};
-
-    \node[lab] at (-0.2, -1.0) {sort};
-    \foreach \a/\b/\c/\name in {1/1/accent/1, 2/9/plum/block 2, 10/11/mauve/3, 12/12/rose/4} {
-      \draw[fill=\c!20, draw=\c!60!black, rounded corners=1pt]
-        ($(s\a)+(-0.25,-1.25)$) rectangle node[font=\scriptsize] {\name} ($(s\b)+(0.25,-0.75)$);
-    }
-    \node[note] at (7.0, -1.0) {one block per latent, block 2\\ does 8 times the work of block 1};
-
-    \node[lab] at (-0.2, -2.0) {chunk};
-    \foreach \a/\b/\c/\name in {1/4/accent/block 1, 5/8/plum/block 2, 9/12/mauve/block 3} {
-      \draw[fill=\c!20, draw=\c!60!black, rounded corners=1pt]
-        ($(s\a)+(-0.25,-2.25)$) rectangle node[font=\scriptsize] {\name} ($(s\b)+(0.25,-1.75)$);
-    }
-    \node[note] at (7.0, -2.0) {equal chunks per block, runs of\\ latent 7 that cross a boundary are\\ added by a fix-up kernel};
-
-    \node[lab] at (-0.2, -3.2) {atomic};
-    \foreach \t in {1,...,4} \node[sel, fill=black!5] (t\t) at (\t*1.2, -3.2) {$t_\t$};
-    \node[sel, fill=rose!60, minimum width=9mm] (row7) at (3.0, -4.1) {row 7};
-    \foreach \t in {1,...,4} \draw[-{Stealth[length=3pt]}, plum] (t\t) -- (row7);
-    \node[note] at (7.0, -3.6) {one block per token, the blocks\\ that select latent 7 wait for\\ each other's atomic additions};
-  \end{tikzpicture}
-  \caption{Three accumulation strategies for twelve selections, eight of them of the popular latent 7.
-    The range strategy is like the sort strategy with one block per range of latents.}
-  \label{fig:strategy}
-\end{figure}
+This method, the sorted walk, needs no atomic additions, because each output row belongs to one block.
+In each kernel, we add the terms of each output in the order of the sort, so the gradients are the same
+on every run. With the sort, the block of a popular latent has much more work than the others. We built
+three other ways to divide the additions between blocks, called accumulation strategies
+(\cref{app:strategies}).
 
 \subsection{Decoder}\label{sec:decoder}
 
-In the fused step, \code{sparse\_decode} computes $y_t = \sum_j v_{tj} W[i_{tj}]$ for the reconstruction
-and for the input gradient. If the width allows it, each thread computes four neighbouring output columns
-of one token with one 16-byte load per row. The threads of one token read neighbouring columns of the same row, so the GPU combines the loads
-of a warp into few memory transactions.
-
-The grid works through one slice of columns for all tokens before the next slice. The kernel chooses a slice of 128 or 64 columns if that part of the weight matrix fits in
-half of the L2 cache. Otherwise it chooses a slice of 32 columns. On the RTX 2080 Ti, every SAE gets a slice of
-32 columns. Only for Gemma~3 270M does that part of the matrix fit in half of the L2 cache. One thread writes each output, so the result is the same on every run.
-
-In the plain decoder, every token that selects a latent loads the row of that latent. The shared-row
-decoder loads each weight row once for all the tokens of a tile (\cref{fig:k2}). A block takes
-a tile of 16 tokens and 128 columns and sorts the selections of the tile by latent with a CUB block sort.
-It then loads the row of each distinct latent from DRAM\@. Each thread adds the loaded
-value, times each selection's value, into its column of a $16 \times 128$ table of sums in shared memory.
-
-\begin{figure}[htbp]
-  \centering
-\begin{tikzpicture}[tok/.style={draw=black!40, fill=black!5, minimum width=9mm, minimum height=4mm,
-      font=\scriptsize}, rowbox/.style={draw=accent, fill=accentlight, minimum width=16mm, align=center,
-      minimum height=4mm, font=\scriptsize}]
-    \node[font=\footnotesize] at (1.5, 0.3) {plain decoder};
-    \foreach \t in {1,...,5} {
-      \node[tok] (a\t) at (0, -\t*0.45) {token \t};
-      \node[rowbox] (r\t) at (3.0, -\t*0.45) {load row 812};
-      \draw[flow] (r\t) -- (a\t);
-    }
-    \node[font=\scriptsize, text=black!60] at (1.5, -2.95) {5 loads of the same row};
-    \node[font=\footnotesize] at (8.5, 0.3) {shared-row decoder};
-    \node[rowbox, minimum height=10mm] (shared) at (10.0, -1.35) {load row 812\\ once};
-    \foreach \t in {1,...,5} {
-      \node[tok] (b\t) at (7.0, -\t*0.45) {token \t};
-      \draw[flow] (shared.west) -- (b\t.east);
-    }
-    \node[font=\scriptsize, text=black!60] at (8.5, -2.95) {after sorting the tile's selections by latent};
-  \end{tikzpicture}
-  \caption{Five tokens of one tile that select latent 812. The plain decoder loads the row for each token,
-    and the shared-row decoder loads it once for the tile.}
-  \label{fig:k2}
-\end{figure}
+In the fused step, we compute $y_t = \sum_j v_{tj} W[i_{tj}]$ with \code{sparse\_decode}, for the
+reconstruction and for the input gradient. If the width permits it, we compute four neighbouring output
+columns of one token in each thread, with one 16-byte load per row. For one token, the threads have
+neighbouring columns of the same row, so the loads of a warp need few memory transactions. We write each
+output from one thread, so the result is the same on every run. We also built a decoder in which we
+load each weight row once for all tokens of a tile, but this decoder is slower (\cref{app:shared-row}).
 
 \section{Setup}\label{sec:setup}
 
@@ -812,8 +572,8 @@ value, times each selection's value, into its column of a $16 \times 128$ table 
 
 We train one TopK SAE on the middle layer of each of four base models (\cref{tab:shapes}).
 The models are Gemma~3 270M~\citep{gemma270m}, Gemma~3 1B~\citep{gemma2025}, Qwen3 0.6B and
-Qwen3 1.7B~\citep{qwen2025}. The text is WikiText-103, a set of 28,475 Wikipedia articles with 103 million words in
-its training split~\citep{merity2016}. Training reads the training split, and the evaluations read the
+Qwen3 1.7B~\citep{qwen2025}. The text is WikiText-103, a set of 28,475 Wikipedia articles with 103 million
+words in its training split~\citep{merity2016}. We train on the training split, and we evaluate on the
 validation split. Each SAE has a name of the form \code{d1024-n32k-k32}, with $d$, $n$ in units of 1024,
 and $k$.
 
@@ -836,54 +596,26 @@ and $k$.
 
 \subsection{Inputs}
 
-The benchmarks run on three kinds of input. Trained inputs are the final weights, the dead latents and the
-last training batch of a trained SAE of each base model. We use them for every main speed result. In the
-step benchmark, the SAEs of Gemma~3 270M and Qwen3 0.6B come from the dense runs. The SAEs of Gemma~3 1B
-and Qwen3 1.7B come from our runs, whose dead latents match the shares in \cref{tab:fused}. The result file
-of the encoder benchmark does not record which training run its inputs come from.
+We run the benchmarks on three kinds of input. Trained inputs are the final weights, the dead latents and
+the last training batch of a trained SAE of each base model. We use them for every main speed result. In
+the step benchmark, the SAEs of Gemma~3 270M and Qwen3 0.6B are from the dense runs. The SAEs of
+Gemma~3 1B and Qwen3 1.7B are from our runs, whose shares of dead latents are the shares in
+\cref{tab:fused}. The result file of the encoder benchmark does not contain
+the training run of its inputs.
 
-Random inputs draw the activations from a standard normal distribution and the weights at random, and mark 0\%
-or 30\% of the latents as dead. Random inputs select the latents almost uniformly, and every token's scores
-have the same distribution. In a trained SAE, the sizes of the scores differ widely between tokens, as the
-fallback counts of \cref{sec:ablations} show. A trained SAE also selects its latents very unevenly
-(\cref{tab:inputs}). In the last batch of each SAE, only 33\% to 57\% of the latents fire. The most popular
-1\% of the latents take 26\% to 33\% of all selections, and the single most popular latent is selected by
-27\% to 85\% of the tokens. The Gini coefficient of the selection counts is 0.80 to 0.90, where 0 means
-equal counts. Zipf inputs draw the selected latents from a Zipf
-distribution, in which the $r$-th most popular latent has a probability proportional to $1/r$, to stress
-the additions into popular rows.
-
-\begin{table}[htbp]
-  \centering
-  \caption{The last training batch of 4096 tokens of each trained SAE. Fired is the share of latents that
-    some token selects. Top 1\% is the share of all selections that go to the most popular 1\% of the
-    latents. Top latent is the share of tokens that select the most popular latent. The pairs columns give the share of pairs of a
-    token and a tile of 128 latents with at least two of the token's top $k$, measured and under the Poisson model of
-    \cref{sec:per-tile}. Mean share is the share of the mean square norm of the activations that their
-    mean explains.}
-  \label{tab:inputs}
-\begin{tabular}{lrrrrrrr}
-    \toprule
-    & & Top & Top & & \multicolumn{2}{c}{Pairs with 2 or more} & Mean \\
-    \cmidrule(lr){6-7}
-    Shape & Fired & 1\% & latent & Gini & Measured & Poisson & share \\
-    \midrule
-    \code{d640-n20k-k32} & 57.1\% & 0.27 & 0.68 & 0.80 & 1.75\% & 1.75\% & 0.83 \\
-    \code{d1024-n32k-k32} & 32.9\% & 0.33 & 0.27 & 0.90 & 0.71\% & 0.72\% & 0.06 \\
-    \code{d1152-n36k-k32} & 36.2\% & 0.33 & 0.85 & 0.88 & 0.53\% & 0.57\% & 0.89 \\
-    \code{d2048-n32k-k64} & 55.8\% & 0.26 & 0.30 & 0.83 & 2.62\% & 2.65\% & 0.06 \\
-    \bottomrule
-  \end{tabular}
-\end{table}
+For random inputs, we draw the activations from a standard normal distribution and the weights at random.
+We mark 0\% or 30\% of the latents as dead. For Zipf inputs, we draw the selected latents from a Zipf distribution. In this distribution, the probability of the $r$-th most popular latent is proportional to $1/r$. In a
+trained SAE, the selection of the latents is very uneven (\cref{app:inputs}). The sizes of the scores also
+differ widely between tokens. We conclude this from the fallback counts of \cref{sec:ablations}.
 
 \subsection{Hardware}
 
 The main GPU is an RTX 2080 Ti of the Turing generation. It has 11~GB of DRAM with a peak bandwidth of
-616~GB/s and a 5.5~MiB L2 cache. A block can use up to 64~KiB of shared memory. We repeat the main
-comparison on an L40S of the newer Ada generation and on a GTX 1080 Ti of the older Pascal generation. On the
-GTX 1080 Ti, \code{torch.compile} and Triton do not run. All three GPUs are nodes of university clusters, which does not permit the hardware counters of
-Nsight Compute~\citep{nsight}. The counters of the separate step come from an RTX 4090. \Cref{app:platform}
-lists the versions of the software.
+616~GB/s and a 5.5~MiB L2 cache. We repeat the main comparison on an L40S and an RTX 4090 of the newer Ada generation. We also repeat it on a GTX 1080 Ti of the older Pascal generation. On the GTX 1080 Ti,
+\code{torch.compile} and Triton are not available. The first three GPUs are in nodes of university
+clusters. On these clusters, the hardware counters of Nsight Compute~\citep{nsight} are not available.
+All counter values are therefore from the RTX 4090. The versions of the software are in
+\cref{app:platform}.
 
 \subsection{Baselines}
 
@@ -891,51 +623,53 @@ In every comparison, we hold the weights, the 32-bit precision, the data order, 
 and the hyperparameters fixed. Each baseline has one purpose.
 \begin{enumerate}
   \item The compiled step is the dense step of \code{sae\_lens} under \code{torch.compile}~\citep{torchcompile}
-    in \code{max-autotune} mode with CUDA graphs. It is the fastest dense step that we measured, so all
-    speed targets use it.
+    in \code{max-autotune} mode with CUDA graphs. It is the fastest dense step that we measured, so we use
+    it for all speed targets.
   \item The dense step is the TopK SAE of \code{sae\_lens} with dense tensors. It is the reference for
     correctness and for training quality, and the speed baseline on the GTX 1080 Ti.
   \item With the separate step, we measure the gain of the fused kernels over sparse kernels with the
     dense encoder.
   \item The threshold step is the fused step with the threshold encoder of \cref{sec:threshold}. With
     it, we measure the effect of the selection design.
-  \item The OpenAI step runs the unchanged Triton kernels of \citet{gao2024} in the separate step.
+  \item The OpenAI step is the separate step with the unchanged Triton kernels of \citet{gao2024}.
 \end{enumerate}
+
 The step of EleutherAI's \code{sparsify} library~\citep{sparsify} is faster than the separate step on
-random inputs (\cref{tab:sparse-step}). However, it computes its AuxK loss from scores whose gradient its encoder
-discards.
-With dead latents it trains only the decoder half of the AuxK term and does less work, so we do not
-compare with it.
+random inputs (\cref{tab:sparse-step}). However, in this step, the scores of the AuxK loss have no
+gradient into the encoder. With dead latents, only the decoder half of the AuxK term has a gradient, and
+the step has less work. We therefore do not compare with it.
 
 \subsection{Targets}
 
-We judge the fused step against three targets. The step must be at least 3 times faster than the compiled
-step on Qwen3 0.6B and at least 2.5 times faster on Qwen3 1.7B. SAEs trained with it must have an explained
-variance within 0.01 of the dense SAEs.
+We set targets for the speed and the quality of the fused step. The step must be at least 3 times faster
+than the compiled step on Qwen3 0.6B and at least 2.5 times faster on Qwen3 1.7B. SAEs trained with it
+must have an explained variance within 0.01 of the dense SAEs.
 
 \subsection{Correctness}\label{sec:correctness}
 
 We compare every kernel output with the same computation in 64-bit floats. A 32-bit sum of $k$ products
-in any order lies within $(k + 1)\, u \sum_j |v_j w_j|$ of the exact sum, where $u = 2^{-24}$, and a kernel
-that drops or repeats a term lies far outside this bound. We also check a full training step of each
-implementation against the dense step with the same weights and inputs. For each parameter, the largest
-difference between the two gradients, divided by the largest gradient entry, must be below $10^{-4}$. The
-check leaves out each token whose $k$-th and $(k+1)$-th largest score, in the top-$k$ or the AuxK
-selection, differ by less than $10^{-5}$ of its largest score, because 32-bit rounding can select either
-latent there. A training run starts only after this check passes. \Cref{app:tests} lists the tests.
+in any order is within $(k + 1)\, u \sum_j |v_j w_j|$ of the exact sum, where $u = 2^{-24}$. If the output
+of a kernel does not contain a term or contains a term twice, it is far outside this bound. We also check
+a full training step of each implementation against the dense step with the same weights and inputs. For
+each parameter, the largest difference between the two gradients, divided by the largest gradient entry,
+must be below $10^{-4}$.
+
+In this check, we leave out some tokens of the top-$k$ and of the AuxK selection. In each of them, the
+$k$-th and $(k+1)$-th largest score differ by less than $10^{-5}$ of the largest score. For such a token,
+either latent can be in the selection after 32-bit rounding. We start a training run only after a
+successful result of this check. The tests are in \cref{app:tests}.
 
 \subsection{Measurement}
 
-We time work on the GPU with CUDA events, which are timestamps that the GPU records. Each measurement runs
-the work 3 times untimed and 10 times timed. It reports the median, the interquartile range and the
-coefficient of variation, which is the standard deviation divided by the mean. Most time measurements have a
-coefficient of variation below 3\%. In the reported tables, the largest coefficient is 20\% for time, for the
-threshold step on Gemma~3 270M in \cref{tab:fused}, and 9\% for energy.
+We time work on the GPU with CUDA events, which are timestamps that the GPU records. For each measurement,
+we run the work 3 times without timing and 10 times with timing. We report the median, the interquartile
+range and the coefficient of variation, which is the standard deviation divided by the mean. Most time
+measurements have a coefficient of variation below 3\%. In the reported tables, the largest coefficient is
+20\% for time, for the threshold step on Gemma~3 270M in \cref{tab:fused}, and 9\% for energy.
 
-We read the energy
-counter of NVML~\citep{nvml}, the library behind \code{nvidia-smi}, before and after about one second
-of repeated work. We take the median of three such windows. We split the kernel time by stage with the PyTorch profiler,
-from the name of each kernel and the profiler range around it.
+We read the energy counter of NVML~\citep{nvml}, the library that \code{nvidia-smi} uses, before and after
+about one second of repeated work. We take the median of three such windows. We split the kernel time by
+stage with the PyTorch profiler, from the name of each kernel and the profiler range around it.
 
 \subsection{Statistics}\label{sec:statistics}
 
@@ -944,37 +678,56 @@ repetitions of each step with replacement 10,000 times. The interval is from the
 quantile of the ratio of the two medians. This interval contains only the variation within one run.
 
 The variation between runs is larger. The code of the compiled step did not change between our runs. We
-therefore use its spread over runs on the same inputs as the variation between runs. The runs used
+therefore use its spread over runs on the same inputs as the variation between runs. The runs were on
 different nodes of the cluster. Over five runs on random inputs, the median of the compiled step varies
 by 2.6\% to 4.5\% of its mean for each shape. Over two to four runs on trained inputs, it varies by 3.2\%
 to 5.3\%. We therefore treat a difference of less than about 5\% as inside the variation between runs.
-We also ran the fused step four times on the trained SAEs, once in the benchmark of the accumulation
-strategies (\cref{tab:strategies}). Its median varies by 2.3\% to 2.9\% on three SAEs and by 12\% on
-Gemma~3 270M, where one run had a coefficient of variation of 9\% within the run.
+
+We ran the step comparison on trained inputs four times on the RTX 2080 Ti. On Qwen3 0.6B, the speedups
+of the four runs are 3.03, 2.97, 2.90 and 3.00. Over the four runs and four SAEs, the speedups are 2.83
+to 3.14. The median of the fused step varies by 2.3\% to 2.9\% on three SAEs and by 12\% on
+Gemma~3 270M. On Gemma~3 270M, one run had a coefficient of variation of 9\% within the run. In a second
+run on the L40S, the speedups were 2.69 to 2.84.
+
+We repeated other measurements. We made two more profiler runs on the RTX 2080 Ti. In them, the speedups of \cref{tab:components} are within 7\% for every part, and the total speedups are within 2.2\%. In a second
+run of the encoder benchmark, the times are within 3.3\% of \cref{tab:encoder}, and the fallback counts
+are within one token. In a second run of the backward benchmark on trained inputs, the times are within
+2.2\% of \cref{tab:strategies} for every kernel and SAE. We ran the Zipf benchmark twice. The times of the two runs are within 5\%
+of each other, except for the encoder backward of the chunk strategy. We changed this kernel between the
+runs, and its times in the table are from the second run.
+
+We ran the decoder benchmark a second time. Its times are within 3.3\% of \cref{tab:k2}, and of the trained and the OpenAI, Triton and gather columns of \cref{tab:decode}. There are two exceptions on
+\code{d640-n20k-k32}. In the second run, the plain decoder on Zipf inputs is 18\% faster, and the OpenAI
+kernel on trained inputs is 6.5\% slower.
 
 We train each SAE of \cref{tab:train} once. As a scale for the noise of one run, we use the interquartile
-range of the explained variance on single training batches. Over the last 500 steps of each run, this range
-is 0.004 to 0.015. We also trained every SAE from three more seeds, which gives the spread over seeds
+range of the explained variance on single training batches. Over the last 500 steps of each run, this
+range is 0.004 to 0.015. We also trained every SAE from three more seeds, for the spread over seeds
 (\cref{sec:seeds}).
 
 \subsection{Training}
 
 We train each SAE with the \code{sae\_lens} trainer for 5000 steps of 4096 tokens, 20.5 million tokens.
-\code{sae\_lens} uses its seed only to shuffle a dataset that it caches or tokenizes, and it does not
-seed the initial weights or the shuffle of the activation buffer. In the runs of \cref{tab:train}, the dense
-SAEs therefore start from unseeded random weights. The CUDA SAEs start from the same weights in every run,
-because the gradient check before training seeds the generator with 0. The dense run and the CUDA run of a
-model therefore start from different weights. For the runs over seeds of \cref{sec:seeds}, we set the seed
-after the gradient check and before the SAE is built, so a dense run and a CUDA run with the same seed start
-from the same weights and draw the same shuffles of the buffer. The base model runs during training and fills a shuffled
-buffer of activations. The learning rate is $2 \times 10^{-4} / \sqrt{n / 16{,}384}$ with Adam. It rises
-over the first 100 steps and falls over the last 500. $\bdec$ starts at the mean activation. A latent
-counts as dead after 500 steps without a selection (\cref{sec:ablation-training}).
+In \code{sae\_lens}, the seed has an effect only on the shuffle of a dataset that \code{sae\_lens} caches
+or tokenizes. The seed has no effect on the initial weights or on the shuffle of the activation buffer.
+In the runs of \cref{tab:train}, the initial weights of the dense SAEs are therefore unseeded random
+weights. The CUDA SAEs have the same initial weights in every run, because we seed the generator with 0
+in the gradient check before training. The dense run and the CUDA run of a model therefore have different
+initial weights.
 
-We evaluate each saved
-SAE on the first 64 windows of 1024 tokens of the validation split. The explained variance is the share of
-the variance of the activations that the SAE rebuilds. The cross-entropy increase is the base model's
-next-token loss with the SAE's output in place of the activation, minus its loss without the SAE.
+For the runs over seeds of \cref{sec:seeds}, we set the seed after the gradient check and before we build
+the SAE. A dense run and a CUDA run with the same seed therefore have the same initial weights and the
+same shuffles of the buffer.
+
+During training, we run the base model and put its activations into a shuffled buffer. The learning rate
+is $2 \times 10^{-4} / \sqrt{n / 16{,}384}$ with Adam. It increases over the first 100 steps and
+decreases over the last 500. The initial value of $\bdec$ is the mean activation. We count a latent as
+dead after 500 steps without a selection. We chose these settings with runs of 1500 and 5000 steps (\cref{app:training-setup}).
+
+We evaluate each saved SAE on the first 64 windows of 1024 tokens of the validation split. The explained
+variance is the share of the variance of the activations that is in the reconstruction of the SAE. For
+the cross-entropy increase, we put the output of the SAE in place of the activation. The increase is the
+next-token loss of the base model with this change, minus its loss without the SAE.
 
 The dense steps of Gemma~3 1B and Qwen3 1.7B do not fit on one 11~GB GPU next to their base models.
 These two dense runs therefore use two GPUs, with the base model on the second GPU\@. Their energy is the
@@ -985,21 +738,14 @@ sum over both GPUs. Our runs of all four models fit on one GPU.
 \subsection{Step Time and Energy}
 
 The fused step is 2.90 to 3.10 times faster than the compiled step on the trained SAEs of all four models
-(\cref{tab:fused}). The target of 2.5 times on Qwen3 1.7B is met by a margin of 24\%. The target of three
-times on Qwen3 0.6B is not met in this run, where the speedup is 2.90. We ran the same comparison four times
-on trained inputs. On Qwen3 0.6B, the speedups of the four runs are 3.03, 2.97, 2.90 and 3.00, so the
-fused step meets this target in two of the four runs. Over the four runs and four SAEs, the speedups are 2.83 to 3.14. The GPU draws a
-similar power in both steps, so the shorter fused step uses 2.9 to 3.2 times less energy per step.
+(\cref{tab:fused}). On Qwen3 1.7B, the speedup is 3.10, which is 24\% above the target of 2.5. On
+Qwen3 0.6B, the speedup in this run is 2.90, which is below the target of 3. The speedup is at least 3 in
+two of the four runs on Qwen3 0.6B (\cref{sec:statistics}).
 
-The fused step is 1.40 to 2.10 times faster than the OpenAI step, which runs the kernels of
-\citet{gao2024} with the dense encoder product and \code{torch.topk} of \code{sae\_lens}. It is also 1.26
-to 1.43 times faster than the separate step. \Cref{sec:components} splits these gains into the parts of the step.
-
-The speedup depends on the share of dead latents, because the AuxK term adds work for them. On random
-inputs, the fused step is 3.5 to 3.9 times faster than the compiled step without dead latents, and 2.1 to
-3.1 times faster with 30\% dead latents (\cref{tab:random}). The peak memory of the fused step is 0.56 to
-2.70~GiB, against 0.63 to 2.28~GiB for the compiled step, so it is higher on three of the four SAEs.
-The OpenAI step has the highest peak memory, 1.18 to 3.69~GiB.
+The power of the GPU is similar in both steps. The fused step is shorter, so it uses 2.9 to 3.2 times
+less energy per step. The fused step is 1.40 to 2.10 times faster than the OpenAI step and 1.26 to 1.43
+times faster than the separate step. The speedup depends on the share of dead latents, because the work
+of the AuxK term increases with the number of dead latents (\cref{app:random}). The peak memory of the fused step is 0.56 to 2.70~GiB, against 0.63 to 2.28~GiB for the compiled step. It is therefore higher on three of the four SAEs. The OpenAI step has the highest peak memory, 1.18 to 3.69~GiB.
 
 \begin{table}[htbp]
   \centering
@@ -1022,17 +768,11 @@ The OpenAI step has the highest peak memory, 1.18 to 3.69~GiB.
   \end{tabular}
 \end{table}
 
-\subsection{Time Within the Step}
+\subsection{Speedup of Each Part}\label{sec:components}
 
 The time of the fused step is 3.5 to 4.7 times the time of one dense encoder product
-(\cref{fig:ceiling}). The time of the dense step is 11.3 to 14.9 times. No TopK step can do less work
-than one encoder product, because the selection needs every score. The other parts of the step add to
-this lower bound, and some of them, such as the optimizer, cannot shrink to zero.
-
-Above that limit, most of the time of the fused step is in four parts. These parts are the selection
-inside the fused encoder, the backward kernels, and the elementwise operations, which still run as
-separate PyTorch kernels. The fourth part is the optimizer, which updates every weight in every step. The
-backward kernels run twice, the second time for the AuxK term with up to $d/2$ selections per token.
+(\cref{fig:ceiling}). The time of the dense step is 11.3 to 14.9 times. The work of a TopK step cannot be
+less than the work of one encoder product, because the selection needs every score.
 
 \begin{figure}[htbp]
   \centering
@@ -1042,37 +782,13 @@ backward kernels run twice, the second time for the AuxK term with up to $d/2$ s
   \label{fig:ceiling}
 \end{figure}
 
-\subsection{Speedup of Each Part}\label{sec:components}
-
-The speedup of the whole step is an average over parts that speed up by very different factors
+The speedup of the whole step is an average over parts with very different speedups
 (\cref{tab:components}). We split the kernel time of each step in one profiler run into the same parts.
-Two more profiler runs on the RTX 2080 Ti give speedups within 7\% of the table for every part, and
-total speedups within 2.2\%.
-Encoder and top-$k$ are the encoder product and the selection after it. Decode is the reconstruction and the
-input gradient. The decoder backward is the latent gradient and the decoder weight gradient, and the
+Encoder and top-$k$ are the encoder product and the selection after it. Decode is the reconstruction and
+the input gradient. The decoder backward is the latent gradient and the decoder weight gradient, and the
 encoder backward is the encoder weight and bias gradients. Every part includes the second pass for the
-AuxK term. The compiled step has no such split, because the profiler cannot link its kernels to
-operations, so the reference is the dense step.
-
-On the RTX 2080 Ti, decode is 6.0 to 8.4 times faster in the fused step than in the dense step, and the
-backward pass is 5.0 to 6.0 times faster. Inside the backward pass, the decoder backward is 5.7 to 8.5
-times faster and the encoder backward 2.8 to 3.4 times faster. The elementwise operations are 2.6 to
-4.0 times faster, mostly because they no longer touch tables of $B \times n$ values. The optimizer does the
-same work in every step, so it has no speedup.
-
-The fused encoder alone is 0.61 to 0.89 times as fast as the cuBLAS product of the dense step. This is
-not a loss, because the fused encoder also does most of the selection, and the top-$k$ after it is 8.3
-to 10.8 times faster. Encoder and top-$k$ together are 1.07 to 1.24 times faster than in the dense step.
-The forward selection therefore gains little, as \cref{sec:cost} expects: the encoder product is the one
-product that must stay dense. The fused encoder is now the largest part of the fused step, with 32\% to
-35\% of its kernel time.
-
-The same split explains the gain over the other sparse steps. On Qwen3 0.6B, the fused step takes
-22.5~ms less kernel time than the separate step. The selection saves 11.8~ms, the fused backward
-kernels 12.1~ms and the elementwise operations 8.3~ms, and the fused encoder costs 9.7~ms more than the
-cuBLAS product. Both steps use the same \code{sparse\_decode}, so decode takes the same time. The fused
-backward kernels are 1.6 to 2.4 times faster than the separate backward kernels and 1.3 to 2.5 times
-faster than the OpenAI kernels on all four SAEs.
+AuxK term. In the profile, the kernels of the compiled step have no link to operations, so the reference
+is the dense step.
 
 \begin{table}[htbp]
   \centering
@@ -1101,30 +817,44 @@ faster than the OpenAI kernels on all four SAEs.
   \end{tabular}
 \end{table}
 
+On the RTX 2080 Ti, decode is 6.0 to 8.4 times faster in the fused step than in the dense step. The
+backward pass is 5.0 to 6.0 times faster. The elementwise operations are 2.6 to 4.0 times faster, mostly
+because they no longer use tables of $B \times n$ values. The work of the optimizer is the same in every
+step, so it has no speedup.
+
+The fused encoder alone is 0.61 to 0.89 times as fast as the cuBLAS product of the dense step. However,
+most of the selection is also in the fused encoder. Encoder and top-$k$ together are 1.07 to 1.24 times
+faster than in the dense step. The speedup of the forward selection is therefore small, because the
+encoder product is the one product that must stay dense. The fused encoder is now the largest part of
+the fused step, with 32\% to 36\% of its kernel time (\cref{tab:fused-stages}).
+
+On Qwen3 0.6B, the kernel time of the fused step is 22.5~ms less than that of the separate step. The
+selection needs 11.8~ms less, the fused backward kernels need 12.1~ms less, and the elementwise operations
+need 8.3~ms less. The fused encoder needs 9.7~ms more than the cuBLAS product. Both steps use the same
+\code{sparse\_decode}, so the time of decode is the same.
+
 \subsection{Training}
 
 On all four models, the SAEs trained with our kernels have the same explained variance as the dense
-SAEs to within 0.0006 (\cref{tab:train}). This meets the target of 0.01. Each difference is smaller than
-the spread between single training batches, and \cref{sec:seeds} shows that it is also within the spread
-between seeds. The cross-entropy increases differ by 0.006 to 0.014. Our SAE has the smaller increase on
-three models and the larger one on Qwen3 1.7B, where it has 105 dead latents against 190.
+SAEs to within 0.0006 (\cref{tab:train}). This difference is within the target of 0.01. Each difference
+is smaller than the spread between single training batches. The cross-entropy increases differ by 0.006
+to 0.014. Our SAE has the smaller increase on three models and the larger one on Qwen3 1.7B, where it has
+105 dead latents against 190.
 
-The training step with our kernels is 3.05 to 4.32 times faster than the dense step. Training takes 20\% to
-38\% fewer hours and 36\% to 45\% less energy per $10^9$ tokens. The loop also runs the base model, which
-computes the activations and which our kernels do not change. The whole loop is therefore faster by a
-smaller factor than the step. The step times in training differ from those of \cref{tab:fused}, which come
-from the last batch and the dead latents of one earlier run per model.
+The training step with our kernels is 3.05 to 4.32 times faster than the dense step. Per $10^9$ tokens,
+our training runs need 20\% to 38\% fewer hours and 36\% to 45\% less energy. In the training loop, we
+also run the base model to compute the activations, and our kernels do not change this part. The whole
+loop is therefore faster by a smaller factor than the step. The step times in training differ from those
+of \cref{tab:fused}, which are from the last batch and the dead latents of one earlier run per model.
 
-Our runs of 20.5 million tokens are short, so we also trained a dense and a CUDA SAE of Gemma~3 270M for
-50,000 steps, 205 million tokens, both from seed 4. The two SAEs have the same explained variance of 0.9812,
-against 0.972 after 5000 steps, and cross-entropy increases of 0.177 and 0.177. Neither has a dead latent.
-On the nodes of these two runs, the CUDA step is 3.48 times faster than the dense step (22.4 against
-78.0~ms), and the CUDA run takes 33\% fewer hours and uses 34\% less energy.
+We also trained a dense and a CUDA SAE of Gemma~3 270M for 50,000 steps, 205 million tokens, both from
+seed 4. The two SAEs have the same explained variance of 0.9812, against 0.972 after 5000 steps, and
+cross-entropy increases of 0.177 and 0.177. Neither has a dead latent. On the nodes of these two runs, the CUDA step is 3.48 times faster than the dense step (22.4 against 78.0~ms). The CUDA run needs 33\% fewer hours and 34\% less energy.
 
 \begin{table}[htbp]
   \centering
   \caption{Training runs of 5000 steps on the RTX 2080 Ti. The step time is the median after the first 100
-    steps. Hours and energy cover the whole loop with the base model, per $10^9$ tokens. The IQR is that of
+    steps. Hours and energy are for the whole loop with the base model, per $10^9$ tokens. The IQR is that of
     the explained variance on training batches of the last 500 steps.}
   \label{tab:train}
 \begin{tabular}{llrrrrrrr}
@@ -1147,23 +877,17 @@ On the nodes of these two runs, the CUDA step is 3.48 times faster than the dens
 \subsection{Seeds}\label{sec:seeds}
 
 We trained the dense and the CUDA SAE of each model from three more seeds, 1, 2 and 3
-(\cref{tab:seeds}). A dense run and a CUDA run with the same seed start from the same weights. The runs of
-Gemma~3 270M and Qwen3 0.6B are on the RTX 2080 Ti, and those of Gemma~3 1B and Qwen3 1.7B on the L40S,
-whose single GPU also runs the base model. The table also counts the runs of \cref{tab:train} as a fourth
-seed, which is not paired. In our first attempt, the three CUDA runs of Qwen3 1.7B on the L40S did not
-train, because the gradient check before training failed. In its batch of 256 tokens, one token has two
-dead latents whose scores differ by $6 \times 10^{-7}$ at the cut-off of the AuxK selection. The fused
-encoder and cuBLAS round this difference in opposite directions, so the two steps select different latents
-for this token. Each fused kernel matches a dense reference to about $10^{-6}$. The check now leaves out
-such near-ties (\cref{sec:correctness}). It leaves out 18 of the 256 tokens for this SAE, and the worst
-relative gradient error of the other tokens is $9.6 \times 10^{-7}$.
+(\cref{tab:seeds}). A dense run and a CUDA run with the same seed have the same initial weights. The runs
+of Gemma~3 270M and Qwen3 0.6B are on the RTX 2080 Ti. The runs of Gemma~3 1B and Qwen3 1.7B are on the
+L40S, where we run the base model and the SAE on one GPU. In \cref{tab:seeds}, we also count the runs of
+\cref{tab:train} as a fourth seed, which is not paired.
 
 Over the seeds, the explained variance of each model and implementation has a standard deviation of 0.0001
 to 0.0003. For each pair of runs with the same seed, the explained variances of the CUDA and the dense SAE
 differ by at most 0.0003. The mean cross-entropy increase of the CUDA SAEs is 0.002 to 0.003 smaller than
-that of the dense SAEs on three models, which is less than the larger of the two standard deviations over
-the seeds. On Qwen3 1.7B, it is 0.002 larger, which is also less than the larger standard deviation. The number of dead latents depends strongly on the seed. On Qwen3 0.6B, it is 9,143 to
-14,574.
+that of the dense SAEs on three models. This difference is less than the larger of the two standard
+deviations over the seeds. On Qwen3 1.7B, it is 0.002 larger, which is also less than the larger standard
+deviation. The number of dead latents depends strongly on the seed. On Qwen3 0.6B, it is 9,143 to 14,574.
 
 \begin{table}[htbp]
   \centering
@@ -1194,30 +918,22 @@ the seeds. On Qwen3 1.7B, it is 0.002 larger, which is also less than the larger
 
 On all four trained SAEs, the per-tile encoder is faster than the dense product with \code{torch.topk}
 (\cref{tab:encoder}). The threshold encoder is 1.7 to 1.8 times slower than the dense product with
-\code{torch.topk}. On one batch of each trained
-SAE, the threshold encoder recomputes 3,555 to 3,638 of the 4096 tokens densely. In our first training runs of
-Gemma~3 1B and Qwen3 1.7B, which used the threshold encoder, it recomputed 2,443 and 2,512 tokens per logged
-step on average. In this benchmark, the
-threshold is the 2\% quantile of the $k$-th largest scores of the same batch. So only about 82 tokens can
-have fewer than $k$ candidates, and 3,473 to 3,556 tokens had more than $4k$ candidates and overflowed. The
-scores of the trained tokens therefore differ widely in size, as in \cref{fig:threshold}. On random
-inputs, 66 to 85 tokens fall back, which is close to the 2\% with fewer than $k$ candidates. The
-per-tile encoder recomputes no token in this benchmark. In the training runs, which log the fallback every
-10 steps, it recomputed at most 9 tokens in a step (\cref{tab:fallback}). The per-tile selection adds 2.3 to 3.3~ms to the
-CUTLASS product, and \code{torch.topk} adds 3.1 to 7.1~ms to the cuBLAS product.
+\code{torch.topk}. On one batch of each trained SAE, with the threshold encoder, we must compute 3,555 to
+3,638 of the 4096 tokens again densely. With the per-tile encoder, we compute no token again densely in
+this benchmark.
 
-The comparison of the two products depends on how we measure them. In this benchmark, the dense product
-is a cuBLAS product followed by a separate bias addition. It runs at 10.0 to 12.0~TFLOP/s, and the CUTLASS
-product at 12.1 to 12.4~TFLOP/s. Inside the dense step, the profiler measures the cuBLAS product at 13.6 to
-15.1~TFLOP/s, faster than the CUTLASS product. We did not find the cause of this difference. In the full
-steps, the fused encoder with its top-$k$ takes 13.3 to 46.5~ms. The dense product with \code{torch.topk}
-takes 16.5 to 55.6~ms. A second run of the encoder benchmark agrees with
-\cref{tab:encoder} to within 3.3\% and has the same fallbacks to within one token.
+In this benchmark, the threshold is the 2\% quantile of the $k$-th largest scores of the same batch.
+Therefore, only about 82 tokens can have fewer than $k$ candidates. The other 3,473 to 3,556 tokens with
+a fallback had more than $4k$ candidates, and their buffers overflowed. The scores of the trained tokens
+therefore differ widely in size, as in \cref{fig:threshold}. On random inputs, the threshold step is
+faster than the fused step (\cref{app:random}). We therefore use trained inputs for every main result.
+More measurements of the encoders are in \cref{app:encoder}.
 
 \begin{table}[htbp]
   \centering
   \caption{Encoder time in milliseconds on the trained SAEs on the RTX 2080 Ti, and the number of the 4096
-    tokens that the threshold encoder recomputes densely. The dense product has a separate bias addition.}
+    tokens that we compute again densely with the threshold encoder. The dense product has a separate bias
+    addition.}
   \label{tab:encoder}
 \begin{tabular}{lrrrrrr}
     \toprule
@@ -1232,10 +948,199 @@ takes 16.5 to 55.6~ms. A second run of the encoder benchmark agrees with
   \end{tabular}
 \end{table}
 
+\subsection{Other GPUs}\label{sec:gpus}
+
+On an L40S, the fused step is 2.79 to 2.84 times faster than the compiled step on the trained SAEs
+(\cref{tab:l40s}). It uses 2.7 to 3.3 times less energy per step. The order of the steps is the same as on
+the RTX 2080 Ti. The fused step is 1.48 to 1.85 times faster than the OpenAI step.
+
+The speedup is smaller than on the RTX 2080 Ti. We think that the parts of the step whose time does not
+decrease have a larger share of it. The L40S has about seven times the 32-bit arithmetic rate of the
+RTX 2080 Ti, but only 1.4 times its DRAM bandwidth. The dense products are therefore much faster. In the
+optimizer, we read and write every weight once per step, so the optimizer is only a little faster. On the
+L40S, the optimizer has 21\% to 29\% of the kernel time of the fused step. On the RTX 2080 Ti, it has 12\%
+to 15\% (\cref{tab:components}).
+
 \begin{table}[htbp]
   \centering
-  \caption{Tokens of 4096 that fall back to the dense product, over the 500 logged steps of each training
-    run.}
+  \caption{Step time in milliseconds on the trained SAEs on the L40S, with the speedup of the fused step
+    over the compiled step and its 95\% bootstrap interval, and the energy per step. All steps are from one run.}
+  \label{tab:l40s}
+\setlength\tabcolsep{3.5pt}
+\begin{tabular}{lrrrrrcrr}
+    \toprule
+    & \multicolumn{5}{c}{Step time (ms)} & & \multicolumn{2}{c}{Energy (J)} \\
+    \cmidrule(lr){2-6} \cmidrule(lr){8-9}
+    Shape & Compiled & OpenAI & Separate & Threshold & Fused & Speedup & Compiled & Fused \\
+    \midrule
+    \code{d640-n20k-k32} & 46.9 & 27.0 & 23.5 & 21.8 & \textbf{16.5} & 2.84 [2.82, 2.87] & 15.7 & \textbf{4.8} \\
+    \code{d1024-n32k-k32} & 97.3 & 51.1 & 48.7 & 43.7 & \textbf{34.5} & 2.82 [2.82, 2.83] & 29.2 & \textbf{10.8} \\
+    \code{d1152-n36k-k32} & 121.2 & 79.7 & 59.9 & 54.6 & \textbf{43.2} & 2.81 [2.80, 2.82] & 39.6 & \textbf{13.0} \\
+    \code{d2048-n32k-k64} & 168.1 & 111.2 & 83.5 & 77.9 & \textbf{60.3} & 2.79 [2.75, 2.84] & 54.6 & \textbf{18.8} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+On an RTX 4090, the fused step is 2.45 to 2.57 times faster than the compiled step on the trained SAEs
+(\cref{tab:rtx4090}). It uses 2.6 to 3.1 times less energy per step. It is 1.41 to 1.72 times faster than
+the OpenAI step. The steps have the same order as on the L40S, except on Gemma~3 270M, where the threshold
+step is slower than the separate step.
+
+The RTX 4090 has about 6 times the 32-bit arithmetic rate of the RTX 2080 Ti and 1.6 times its DRAM
+bandwidth. As on the L40S, the optimizer therefore has a larger share of the kernel time of the fused
+step, 18\% to 25\%. We did not find the cause of the smaller speedup on the RTX 4090 than on the L40S.
+The results on the GTX 1080 Ti are in \cref{app:pascal}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Step time in milliseconds on the trained SAEs on the RTX 4090, with the speedup of the fused step
+    over the compiled step and its 95\% bootstrap interval, and the energy per step. All steps are from one run.}
+  \label{tab:rtx4090}
+\setlength\tabcolsep{3.5pt}
+\begin{tabular}{lrrrrrcrr}
+    \toprule
+    & \multicolumn{5}{c}{Step time (ms)} & & \multicolumn{2}{c}{Energy (J)} \\
+    \cmidrule(lr){2-6} \cmidrule(lr){8-9}
+    Shape & Compiled & OpenAI & Separate & Threshold & Fused & Speedup & Compiled & Fused \\
+    \midrule
+    \code{d640-n20k-k32} & 37.4 & 23.1 & 19.2 & 19.8 & \textbf{15.2} & 2.45 [2.41, 2.46] & 14.3 & \textbf{4.6} \\
+    \code{d1024-n32k-k32} & 75.5 & 42.9 & 39.2 & 36.2 & \textbf{30.4} & 2.48 [2.48, 2.50] & 31.1 & \textbf{11.1} \\
+    \code{d1152-n36k-k32} & 96.4 & 63.4 & 47.8 & 45.6 & \textbf{37.5} & 2.57 [2.57, 2.58] & 38.9 & \textbf{13.6} \\
+    \code{d2048-n32k-k64} & 130.8 & 88.4 & 70.4 & 63.6 & \textbf{51.4} & 2.54 [2.53, 2.56] & 49.5 & \textbf{19.2} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{DRAM Traffic}\label{sec:dram}
+
+With Nsight Compute, we counted the DRAM bytes of the kernels of one training step, for reads and writes
+(\cref{tab:step-dram}). We used the RTX 4090 and the trained SAEs. We counted the dense step, the OpenAI
+step, the separate step and the fused step, but not the compiled step. The gradients of the separate step
+are the same as those of the fused step.
+
+The DRAM traffic of the fused step is 1.6 to 2.5 times less than that of the separate step, and 1.7 to
+2.6 times less than that of the OpenAI step. It is 2.9 to 6.0 times less than that of the dense step,
+which is the step of \code{sae\_lens} without \code{torch.compile}. More than half of the bytes of the
+dense step are in elementwise kernels. In the compiled step, many elementwise kernels are fused into
+fewer kernels, so the ratio against the compiled step is probably smaller. We did not measure this ratio.
+
+In the separate step, the DRAM traffic of the matrix products and the top-$k$ selections is 3.9 to
+7.1~GB. In the fused step, the fused encoder, the other products and the top-$k$ of the candidates have a
+DRAM traffic of 0.37 to 0.92~GB. These bytes are 6.8 to 10.5 times fewer than in the separate step. The
+DRAM traffic of the elementwise kernels of the fused step is 0.37 to 0.64 times that of the elementwise
+kernels of the separate step. The DRAM traffic of the optimizer is the same in all four steps. It is 44\%
+to 49\% of the traffic of the fused step.
+
+\begin{table}[htbp]
+  \centering
+  \caption{DRAM traffic in GB of the kernels of one training step, for reads and writes, on the trained
+    SAEs on the RTX 4090, from Nsight Compute. The dense step is the step of \code{sae\_lens} without
+    \code{torch.compile}.
+    The selection columns contain all matrix products, the fused encoder and the top-$k$ selections.}
+  \label{tab:step-dram}
+\setlength\tabcolsep{4pt}
+\begin{tabular}{lrrrrrrr}
+    \toprule
+    & \multicolumn{4}{c}{Whole step} & \multicolumn{2}{c}{Selection} & \\
+    \cmidrule(lr){2-5} \cmidrule(lr){6-7}
+    Shape & Dense & OpenAI & Separate & Fused & Separate & Fused & Optimizer \\
+    \midrule
+    \code{d640-n20k-k32} & 23.45 & 10.09 & 9.75 & \textbf{3.94} & 3.88 & \textbf{0.37} & 1.73 \\
+    \code{d1024-n32k-k32} & 40.95 & 19.57 & 19.12 & \textbf{10.01} & 6.23 & \textbf{0.92} & 4.60 \\
+    \code{d1152-n36k-k32} & 50.32 & 25.43 & 22.95 & \textbf{12.38} & 7.10 & \textbf{0.90} & 5.89 \\
+    \code{d2048-n32k-k64} & 54.60 & 32.64 & 29.31 & \textbf{18.81} & 6.80 & \textbf{0.74} & 9.21 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Limitations}\label{sec:limitations}
+
+The hardware counters are not available on the clusters. We therefore measured the DRAM traffic only on
+the RTX 4090, in one step of each SAE. We chose the value of $T$ with a model in which the top latents of
+a token are in the tiles independently of each other. We tested the model on only our four SAEs. If an
+SAE does not satisfy this assumption, we compute more of its tokens again densely, so its step is slower.
+Its selection is still the same as with a dense top-$k$.
+
+We ran the step benchmark on the trained SAEs four times on the RTX 2080 Ti. We ran it twice on the L40S
+and once on the RTX 4090. We ran the benchmarks of the encoder, the backward kernels and the decoder
+twice. We profiled the stages of the fused step three times on the RTX 2080 Ti.
+
+We trained every SAE from four seeds. The runs over seeds of the two larger models are on a different GPU
+from their runs in \cref{tab:train}. Most runs have 20.5 million tokens, which is few next to published
+SAEs. Only one pair, on Gemma~3 270M, has 205 million tokens. The dense runs of Gemma~3 1B and Qwen3 1.7B
+in \cref{tab:train} used two GPUs. Their energy therefore includes the second GPU, with the base model.
+
+All results are for TopK SAEs in 32-bit floats. We did not write kernels for BatchTopK~\citep{bussmann2024}
+or JumpReLU~\citep{rajamanoharan2024} SAEs, whose number of active latents changes from token to token.
+
+\section*{Links}
+
+The code, the job scripts and the result files of every table and figure are in the
+\href{https://github.com/HariAakash646/PAIA-Project}{project repository}. Its readme contains the command for
+each result.
+
+\clearpage
+\bibliographystyle{rivendell}
+\bibliography{references}
+
+\clearpage
+\appendix
+% The appendix heading is a bookmark above the lettered sections, so they nest under it.
+\pdfbookmark[0]{Appendix}{appendix}
+
+\section{Threshold Encoder and Poisson Model}\label{app:threshold}
+
+In the threshold encoder, an atomic counter per token contains the number of the next free slot. A token
+with at least $k$ scores above $\tau$ has its whole top $k$ above $\tau$. The $k$ largest values in its
+buffer are then its top $k$. The weights change little between steps. The threshold for the next step is
+therefore the 2\% quantile of the $k$-th largest values of the current step.
+
+Suppose that a token with small scores has $k$ candidates above the threshold. Then a token with large
+scores has far more than $4k$ candidates, and its buffer overflows (\cref{fig:threshold}). For each such
+token, we use the dense product.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[x=3cm, y=1cm, dot/.style={circle, inner sep=1.3pt}]
+    \draw[-{Stealth[length=3pt]}, black!50] (0, -2.2) -- (3.6, -2.2) node[right, font=\scriptsize] {value};
+    \foreach \x/\l in {0/0, 1/1, 2/2, 3/3} \node[font=\scriptsize, text=black!55] at (\x, -2.45) {\l};
+    % Token A: 32 small values, the 32nd largest at 0.5.
+    \node[anchor=east, font=\footnotesize] at (-0.1, 0) {token A};
+    \foreach \x in {0.50,0.56,0.62,0.68,0.74,0.80,0.86,0.92,0.98,1.04} \node[dot, fill=accent!75] at (\x, 0) {};
+    \foreach \x in {0.05,0.12,0.19,0.26,0.33,0.40} \node[dot, fill=accentlight] at (\x, 0) {};
+    \draw[accent, thick] (0.5, 0.3) -- (0.5, -0.3) node[below right, font=\scriptsize, text=accent] {32nd largest};
+    % Token B: large values, the 32nd largest at 3.0.
+    \node[anchor=east, font=\footnotesize] at (-0.1, -1.2) {token B};
+    \foreach \x in {3.00,3.08,3.16,3.24,3.32,3.40} \node[dot, fill=plum!75] at (\x, -1.2) {};
+    \foreach \x in {0.55,0.75,0.95,1.15,1.35,1.55,1.75,1.95,2.15,2.35,2.55,2.75,2.90}
+      \node[dot, fill=plum!75] at (\x, -1.2) {};
+    \foreach \x in {0.10,0.25,0.40} \node[dot, fill=plum!30] at (\x, -1.2) {};
+    \draw[plum, thick] (3.0, -1.5) -- (3.0, -0.9) node[above, font=\scriptsize] {32nd largest};
+    % The threshold.
+    \draw[plum, very thick, dashed] (0.45, 0.8) -- (0.45, -1.9);
+    \node[font=\scriptsize, text=plum, anchor=west] at (0.47, 0.75) {threshold 0.45};
+    \node[anchor=west, font=\scriptsize, align=left] at (3.7, 0) {32 values above,\\ fewer than 128 slots};
+    \node[anchor=west, font=\scriptsize, align=left] at (3.7, -1.2) {700 values above,\\ more than 128 slots};
+  \end{tikzpicture}
+  \caption{One threshold for two tokens with $k = 32$, with made-up values. Each dot represents many
+    pre-activations, and the darker dots are above the threshold.}
+  \label{fig:threshold}
+\end{figure}
+
+The training batches are from the same text as the training. We therefore also tested the Poisson model
+of \cref{sec:per-tile} on 20 new batches of 4096 tokens per SAE. We computed their activations with the
+base model from the validation split. Over these batches, we measured the share of pairs with at least
+two of the top $k$ of a token. In every batch, this share is within 3\% of its mean. Its mean is within
+2\% of the Poisson value on three SAEs and 10\% below it on Gemma~3 1B.
+
+These batches have 81,920 tokens per SAE. In them, the numbers of fallbacks on the four SAEs are 0, 2, 1
+and 3, with at most 2 in one batch. The expected numbers under the model are 1.0, 4.8, 3.0 and 5.7. A
+tile has $T$ of the top $k$ of a token only on Qwen3 1.7B.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Number of the 4096 tokens per step that we compute again with the dense product, over the 500
+    logged steps of each training run.}
   \label{tab:fallback}
   \begin{tabular}{llrrr}
     \toprule
@@ -1250,21 +1155,123 @@ takes 16.5 to 55.6~ms. A second run of the encoder benchmark agrees with
   \end{tabular}
 \end{table}
 
-\subsection{Accumulation Strategy}
+\section{Encoder Measurements}\label{app:encoder}
+
+In our first training runs of Gemma~3 1B and Qwen3 1.7B, we used the threshold encoder. In these runs, we
+computed 2,443 and 2,512 tokens per logged step again densely, on average. On random inputs, we compute
+66 to 85 tokens again densely with the threshold encoder. This number is close to the 2\% of tokens with
+fewer than $k$ candidates. With the per-tile selection, the time of the CUTLASS product increases by 2.3
+to 3.3~ms. With \code{torch.topk}, the time of the cuBLAS product increases by 3.1 to 7.1~ms.
+
+The comparison of the two products depends on how we measure them. In the encoder benchmark, the dense
+product is a cuBLAS product and a separate bias addition after it. Its rate is 10.0 to 12.0~TFLOP/s, and
+the rate of the CUTLASS product is 12.1 to 12.4~TFLOP/s. Inside the dense step, the rate of the cuBLAS
+product in the profile is 13.6 to 15.1~TFLOP/s, which is faster than the CUTLASS product. We did not find
+the cause of this difference. In the full steps, the time of the fused encoder with its top-$k$ is 13.3
+to 46.5~ms. The time of the dense product with \code{torch.topk} is 16.5 to 55.6~ms.
+
+\section{Random Inputs and Triton}\label{app:random}
+
+On random inputs without dead latents, the fused step is 3.5 to 3.9 times faster than the compiled step (\cref{tab:random}). With 30\% dead latents, it is 2.1 to 3.1 times faster. The threshold step is 3\% to 16\%
+faster than the fused step. With these inputs, the scores of every token have the same distribution, so
+we compute few tokens again densely. Also, the threshold test is faster than the per-tile selection. On
+trained inputs, the order is the opposite (\cref{tab:fused}).
+
+We also wrote the threshold encoder and the sort strategy in Triton~\citep{tillet2019}, a Python language
+for GPU kernels. We ran the Triton steps on random inputs in two runs. In both, the Triton fused step is
+faster than the compiled step and 1.2 to 1.8 times slower than the CUDA threshold step. With dead latents, the Triton fused step needs 2\% to 9\% less time than the Triton separate step in one run. In the other run, its time is 21\% to 24\% less. We did not find the cause of this
+difference. We did not write the per-tile encoder in Triton, so we did not measure a Triton step on
+trained inputs.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Step time in milliseconds on random inputs on the RTX 2080 Ti. The Triton columns are from a
+    separate run, in which the compiled step had times within 3\% of the times here.}
+  \label{tab:random}
+\begin{tabular}{lrrrrrrr}
+    \toprule
+    & & & \multicolumn{3}{c}{CUDA} & \multicolumn{2}{c}{Triton} \\
+    \cmidrule(lr){4-6} \cmidrule(lr){7-8}
+    Shape & Dead & Compiled & Separate & Threshold & Fused & Separate & Fused \\
+    \midrule
+    \code{d640-n20k-k32} & 0 & 75.2 & 24.2 & \textbf{18.5} & 20.0 & 25.6 & 28.6 \\
+    \code{d1024-n32k-k32} & 0 & 168.2 & 53.2 & \textbf{42.0} & 43.5 & 54.7 & 55.1 \\
+    \code{d1152-n36k-k32} & 0 & 217.1 & 66.1 & \textbf{54.0} & 56.0 & 67.6 & 69.0 \\
+    \code{d2048-n32k-k64} & 0 & 307.5 & 102.7 & \textbf{86.3} & 88.7 & 114.1 & 115.8 \\
+    \midrule
+    \code{d640-n20k-k32} & 0.3 & 111.8 & 49.9 & \textbf{32.4} & 37.7 & 57.8 & 52.4 \\
+    \code{d1024-n32k-k32} & 0.3 & 254.5 & 108.8 & \textbf{75.7} & 83.1 & 136.1 & 129.5 \\
+    \code{d1152-n36k-k32} & 0.3 & 318.4 & 134.9 & \textbf{97.3} & 106.0 & 169.6 & 165.6 \\
+    \code{d2048-n32k-k64} & 0.3 & 459.2 & 279.1 & \textbf{207.8} & 218.6 & 394.0 & 380.5 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Accumulation Strategies}\label{app:strategies}
+
+We built three accumulation strategies other than the sort (\cref{fig:strategy}).
+\begin{enumerate}
+  \item In the atomic strategy, we do not sort. Block $t$ has the gradient row of token $t$, and we add
+    each scaled row into the weight gradient with atomic additions. The atomic additions from many blocks
+    into the row of a popular latent occur one after another, and their order changes between runs.
+  \item In the range strategy, we group the selections by ranges of neighbouring latents, with one
+    counting pass in place of a radix sort. We sum the rows of range $b$ in the shared memory of block
+    $b$. The weight rows of a range do not fit in shared memory next to its gradient rows. For each
+    selection, we therefore read its weight row from DRAM\@.
+  \item In the chunk strategy, we divide the sorted selections into chunks of 256, one per block,
+    whatever their latents. This method is the nonzero splitting of \citet{merrill2016}. If the run of a
+    latent is in more than one chunk, we write a partial row from each of these blocks. With a second
+    small kernel, we add the partial rows in block order, as in the merge-based method of
+    \citet{merrill2016}.
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+\begin{tikzpicture}[sel/.style={draw=black!40, minimum width=5mm, minimum height=5mm,
+      font=\scriptsize, inner sep=0pt}, lab/.style={anchor=east, font=\footnotesize},
+      note/.style={anchor=west, font=\scriptsize, text=black!65, align=left}]
+    % The selections of six tokens sorted by latent. Latent 7 is popular.
+    \def\latents{2,7,7,7,7,7,7,7,7,9,9,12}
+    \node[lab] at (-0.2, 0) {sorted selections};
+    \foreach \l [count=\i] in \latents \node[sel, fill=black!5] (s\i) at (\i*0.55, 0) {\l};
+    \node[note] at (7.0, 0) {each box is one selection,\\ labelled by its latent};
+
+    \node[lab] at (-0.2, -1.0) {sort};
+    \foreach \a/\b/\c/\name in {1/1/accent/1, 2/9/plum/block 2, 10/11/mauve/3, 12/12/rose/4} {
+      \draw[fill=\c!20, draw=\c!60!black, rounded corners=1pt]
+        ($(s\a)+(-0.25,-1.25)$) rectangle node[font=\scriptsize] {\name} ($(s\b)+(0.25,-0.75)$);
+    }
+    \node[note] at (7.0, -1.0) {one block per latent, block 2\\ has 8 times the work of block 1};
+
+    \node[lab] at (-0.2, -2.0) {chunk};
+    \foreach \a/\b/\c/\name in {1/4/accent/block 1, 5/8/plum/block 2, 9/12/mauve/block 3} {
+      \draw[fill=\c!20, draw=\c!60!black, rounded corners=1pt]
+        ($(s\a)+(-0.25,-2.25)$) rectangle node[font=\scriptsize] {\name} ($(s\b)+(0.25,-1.75)$);
+    }
+    \node[note] at (7.0, -2.0) {equal chunks per block, a fix-up\\ kernel for the parts of a run\\ of latent 7 in two chunks};
+
+    \node[lab] at (-0.2, -3.2) {atomic};
+    \foreach \t in {1,...,4} \node[sel, fill=black!5] (t\t) at (\t*1.2, -3.2) {$t_\t$};
+    \node[sel, fill=rose!60, minimum width=9mm] (row7) at (3.0, -4.1) {row 7};
+    \foreach \t in {1,...,4} \draw[-{Stealth[length=3pt]}, plum] (t\t) -- (row7);
+    \node[note] at (7.0, -3.6) {one block per token, the atomic\\ additions into row 7 occur\\ one after another};
+  \end{tikzpicture}
+  \caption{Three accumulation strategies for twelve selections, eight of them of the popular latent 7.
+    The range strategy is like the sort strategy with one block per range of latents.}
+  \label{fig:strategy}
+\end{figure}
 
 The chunk strategy is the fastest strategy for the backward kernels alone on every SAE, with trained
-and with Zipf inputs (\cref{tab:strategies}). The sort strategy, which the fused step uses, is slower than the separate kernels
-on three of the four trained SAEs. With the sort strategy, the blocks of a few popular latents run long
-after the other blocks finish. The chunk strategy gives every block an equal chunk, which removes this
-imbalance. We did not measure the causes of the times of the atomic and range strategies.
+and with Zipf inputs (\cref{tab:strategies}). The sort strategy, which we use in the fused step, is
+slower than the separate kernels on three of the four trained SAEs. With the sort strategy, the blocks of
+a few popular latents end long after the other blocks. In the chunk strategy, every block has an equal
+chunk, so this imbalance does not occur. We did not measure the causes of the times of the atomic and
+range strategies.
 
 In the full fused step, the sort and chunk strategies have the same time to within 1.4\% on three SAEs.
-On Qwen3 1.7B, the sort strategy is 13\% faster. The fused step therefore uses the sort strategy, which
-needs no fix-up kernel. In the full step, the atomic strategy is 6\% to 47\% slower than the sort strategy,
-and the range strategy 1.5 to 1.9 times slower. We ran the Zipf benchmark twice, on 18 November and on
-2 December. The times of the two runs agree to within 5\%, except for the encoder backward of the chunk
-strategy, which changed between the runs, and which the table gives for the second run. A second run of
-the benchmark on trained inputs agrees with the table to within 2.2\% for every kernel and SAE.
+On Qwen3 1.7B, the sort strategy is 13\% faster. We therefore use the sort strategy in the fused step. It
+needs no fix-up kernel. In the full step, the atomic strategy is 6\% to 47\% slower than the sort
+strategy. The range strategy is 1.5 to 1.9 times slower than the sort strategy.
 
 \begin{table}[htbp]
   \centering
@@ -1292,17 +1299,59 @@ the benchmark on trained inputs agrees with the table to within 2.2\% for every 
   \end{tabular}
 \end{table}
 
-\subsection{Shared-Row Decoder}
+We also profiled the full step on all four SAEs. In this profile, the fused backward kernels need 1.6 to
+2.4 times less time than the backward kernels of the separate step. They need 1.3 to 2.5 times less time
+than the OpenAI kernels. This profile contains the second pass for the AuxK term, with up to $d/2$
+selections per token. For the separate step, we add the time of every call of \code{sparse\_dot},
+\code{scatter\_add} and the sort. This time therefore also contains the \code{sparse\_dot} for the
+selected values of the forward pass.
 
-The shared-row decoder is correct on every test. However, it is 1.1 to 4.3 times slower than the plain
-\code{sparse\_decode} on every shape and input (\cref{tab:k2}). The decoder sorts the $16k$ selections of
-a tile, and every thread loops over all of them. We did not measure how much time this work takes. On an
-RTX 4090 with random inputs, the plain decoder reads about as many DRAM bytes as one read of each distinct
-row (\cref{tab:counters}). Its L2 hit rate is 74\% to 88\%. We did not measure the counters on the
-RTX 2080 Ti, whose L2 cache is smaller. We therefore use the plain \code{sparse\_decode} in the fused step. A second
-run of the decoder benchmark agrees with \cref{tab:k2} and with the trained and the OpenAI, Triton and
-gather columns of \cref{tab:decode} to within 3.3\%, with two exceptions on \code{d640-n20k-k32}: the plain
-decoder on Zipf inputs is 18\% faster and the OpenAI kernel on trained inputs 6.5\% slower.
+In \cref{tab:strategies}, we time only one backward pass over the $k$ selections of each token, without
+the AuxK term. We did not measure how much of the difference between the two results is from the AuxK
+pass. We also did not measure how much is from the forward \code{sparse\_dot}.
+
+\section{Shared-Row Decoder}\label{app:shared-row}
+
+In the plain decoder, we load the row of a latent once for every token with that latent in its
+selection. In the shared-row decoder, we load each weight row once for all the tokens of a tile
+(\cref{fig:k2}). Each block has a tile of 16 tokens and 128 columns. In each block, we sort the
+selections of the tile by latent with a CUB block sort. We then load the row of each distinct latent
+from DRAM\@. We add the products of the loaded values and the selected values into a $16 \times 128$
+table of sums in shared memory.
+
+\begin{figure}[htbp]
+  \centering
+\begin{tikzpicture}[tok/.style={draw=black!40, fill=black!5, minimum width=9mm, minimum height=4mm,
+      font=\scriptsize}, rowbox/.style={draw=accent, fill=accentlight, minimum width=16mm, align=center,
+      minimum height=4mm, font=\scriptsize}]
+    \node[font=\footnotesize] at (1.5, 0.3) {plain decoder};
+    \foreach \t in {1,...,5} {
+      \node[tok] (a\t) at (0, -\t*0.45) {token \t};
+      \node[rowbox] (r\t) at (3.0, -\t*0.45) {load of row 812};
+      \draw[flow] (r\t) -- (a\t);
+    }
+    \node[font=\scriptsize, text=black!60] at (1.5, -2.95) {5 loads of the same row};
+    \node[font=\footnotesize] at (8.5, 0.3) {shared-row decoder};
+    \node[rowbox, minimum height=10mm] (shared) at (10.0, -1.35) {one load\\ of row 812};
+    \foreach \t in {1,...,5} {
+      \node[tok] (b\t) at (7.0, -\t*0.45) {token \t};
+      \draw[flow] (shared.west) -- (b\t.east);
+    }
+    \node[font=\scriptsize, text=black!60] at (8.5, -2.95) {after a sort of the selections of the tile by latent};
+  \end{tikzpicture}
+  \caption{Five tokens of one tile with latent 812 in their selections. In the plain decoder, we load the
+    row for each token, and in the shared-row decoder, we load it once for the tile.}
+  \label{fig:k2}
+\end{figure}
+
+The output of the shared-row decoder is correct in every test. However, it is 1.1 to 4.3 times slower
+than the plain \code{sparse\_decode} on every shape and input (\cref{tab:k2}). In this decoder, every
+thread has a loop over all $16k$ selections of a tile. We did not measure the time of this work.
+
+On an RTX 4090 with random inputs, the DRAM traffic of the plain decoder is about equal to one read of
+each distinct row (\cref{tab:counters}). Its L2 hit rate is 74\% to 88\%. On trained inputs, its DRAM
+traffic is 0.75 to 0.95 times the bytes of one read of each distinct row. Its L2 hit rate is then 89\%
+to 93\%. We did not measure the counters on the RTX 2080 Ti, whose L2 cache is smaller.
 
 \begin{table}[htbp]
   \centering
@@ -1323,81 +1372,44 @@ decoder on Zipf inputs is 18\% faster and the OpenAI kernel on trained inputs 6.
   \end{tabular}
 \end{table}
 
-\subsection{Kind of Input and Triton}
+\section{Inputs}\label{app:inputs}
 
-On random inputs, the threshold step is 3\% to 16\% faster than the fused step (\cref{tab:random}). There
-every token's scores have the same distribution, so few tokens fall back. The kernel also needs less time
-for the threshold test than for the per-tile selection. On trained inputs the order reverses (\cref{tab:fused}). On random inputs, the threshold encoder is the faster design, and on trained
-inputs it is the slower one. Every main result therefore uses trained inputs.
-
-We also wrote the threshold encoder and the sort strategy in Triton~\citep{tillet2019}, a Python language
-for GPU kernels. We ran the Triton steps on random inputs in two runs. In both, the Triton fused step is
-faster than the compiled step and 1.2 to 1.8 times slower than the CUDA threshold step. With dead
-latents, it takes 2\% to 9\% less time than the Triton separate step in one run. In the other run, it
-takes 21\% to 24\% less time. We did not find the cause of this difference. We did
-not write the per-tile encoder in Triton, so we did not measure a Triton step on trained inputs.
+In random inputs, the selection of the latents is almost uniform, and the scores of every token have the
+same distribution. In a trained SAE, the selection is very uneven (\cref{tab:inputs}). In the last batch
+of each SAE, only 33\% to 57\% of the latents are in the top $k$ of at least one token. The most popular
+1\% of the latents have 26\% to 33\% of all selections. The most popular latent is in the top $k$ of 27\%
+to 85\% of the tokens. The Gini coefficient of the selection counts is 0.80 to 0.90, where 0 means equal
+counts.
 
 \begin{table}[htbp]
   \centering
-  \caption{Step time in milliseconds on random inputs on the RTX 2080 Ti. The Triton columns are from a
-    separate run, in which the compiled step had times within 3\% of the times here.}
-  \label{tab:random}
+  \caption{The last training batch of 4096 tokens of each trained SAE. Fired is the share of latents in the
+    top $k$ of at least one token. Top 1\% is the share of all selections that are of the most popular
+    1\% of the latents. Top latent is the share of tokens with the most popular latent in their top $k$.
+    The pairs columns contain the share of pairs of a token and a tile of 128 latents with at least two of
+    the top $k$ of the token, measured and under the Poisson model of \cref{sec:per-tile}. Mean share is
+    the share of the mean square norm of the activations that is due to their mean.}
+  \label{tab:inputs}
 \begin{tabular}{lrrrrrrr}
     \toprule
-    & & & \multicolumn{3}{c}{CUDA} & \multicolumn{2}{c}{Triton} \\
-    \cmidrule(lr){4-6} \cmidrule(lr){7-8}
-    Shape & Dead & Compiled & Separate & Threshold & Fused & Separate & Fused \\
+    & & Top & Top & & \multicolumn{2}{c}{Pairs with 2 or more} & Mean \\
+    \cmidrule(lr){6-7}
+    Shape & Fired & 1\% & latent & Gini & Measured & Poisson & share \\
     \midrule
-    \code{d640-n20k-k32} & 0 & 75.2 & 24.2 & \textbf{18.5} & 20.0 & 25.6 & 28.6 \\
-    \code{d1024-n32k-k32} & 0 & 168.2 & 53.2 & \textbf{42.0} & 43.5 & 54.7 & 55.1 \\
-    \code{d1152-n36k-k32} & 0 & 217.1 & 66.1 & \textbf{54.0} & 56.0 & 67.6 & 69.0 \\
-    \code{d2048-n32k-k64} & 0 & 307.5 & 102.7 & \textbf{86.3} & 88.7 & 114.1 & 115.8 \\
-    \midrule
-    \code{d640-n20k-k32} & 0.3 & 111.8 & 49.9 & \textbf{32.4} & 37.7 & 57.8 & 52.4 \\
-    \code{d1024-n32k-k32} & 0.3 & 254.5 & 108.8 & \textbf{75.7} & 83.1 & 136.1 & 129.5 \\
-    \code{d1152-n36k-k32} & 0.3 & 318.4 & 134.9 & \textbf{97.3} & 106.0 & 169.6 & 165.6 \\
-    \code{d2048-n32k-k64} & 0.3 & 459.2 & 279.1 & \textbf{207.8} & 218.6 & 394.0 & 380.5 \\
+    \code{d640-n20k-k32} & 57.1\% & 0.27 & 0.68 & 0.80 & 1.75\% & 1.75\% & 0.83 \\
+    \code{d1024-n32k-k32} & 32.9\% & 0.33 & 0.27 & 0.90 & 0.71\% & 0.72\% & 0.06 \\
+    \code{d1152-n36k-k32} & 36.2\% & 0.33 & 0.85 & 0.88 & 0.53\% & 0.57\% & 0.89 \\
+    \code{d2048-n32k-k64} & 55.8\% & 0.26 & 0.30 & 0.83 & 2.62\% & 2.65\% & 0.06 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-\subsection{Other GPUs}\label{sec:gpus}
+\section{GTX 1080 Ti}\label{app:pascal}
 
-On an L40S of the newer Ada generation, the fused step is 2.79 to 2.84 times faster than the compiled step
-on the trained SAEs (\cref{tab:l40s}), and it uses 2.7 to 3.3 times less energy per step. In a second run on
-the same GPU, the speedups were 2.69 to 2.84. The order of the steps is the same as on the RTX 2080 Ti. The
-fused step is 1.48 to 1.85 times faster than the OpenAI step.
-
-The speedup is smaller than on the RTX 2080 Ti because the parts of the step that do not shrink take a
-larger share of it. The L40S does about seven times as many 32-bit operations per second as the RTX 2080
-Ti, but it has only 1.4 times the DRAM bandwidth. The dense products therefore run much faster, and
-the optimizer, which reads and writes every weight once per step, runs only a little faster. On the L40S, the optimizer
-takes 21\% to 29\% of the kernel time of the fused step, against 12\% to 15\% on the RTX 2080 Ti
-(\cref{tab:components}).
-
-\begin{table}[htbp]
-  \centering
-  \caption{Step time in milliseconds on the trained SAEs on the L40S, with the speedup of the fused step
-    over the compiled step and its 95\% bootstrap interval, and the energy per step. All steps are from one run.}
-  \label{tab:l40s}
-\setlength\tabcolsep{3.5pt}
-\begin{tabular}{lrrrrrcrr}
-    \toprule
-    & \multicolumn{5}{c}{Step time (ms)} & & \multicolumn{2}{c}{Energy (J)} \\
-    \cmidrule(lr){2-6} \cmidrule(lr){8-9}
-    Shape & Compiled & OpenAI & Separate & Threshold & Fused & Speedup & Compiled & Fused \\
-    \midrule
-    \code{d640-n20k-k32} & 46.9 & 27.0 & 23.5 & 21.8 & \textbf{16.5} & 2.84 [2.82, 2.87] & 15.7 & \textbf{4.8} \\
-    \code{d1024-n32k-k32} & 97.3 & 51.1 & 48.7 & 43.7 & \textbf{34.5} & 2.82 [2.82, 2.83] & 29.2 & \textbf{10.8} \\
-    \code{d1152-n36k-k32} & 121.2 & 79.7 & 59.9 & 54.6 & \textbf{43.2} & 2.81 [2.80, 2.82] & 39.6 & \textbf{13.0} \\
-    \code{d2048-n32k-k64} & 168.1 & 111.2 & 83.5 & 77.9 & \textbf{60.3} & 2.79 [2.75, 2.84] & 54.6 & \textbf{18.8} \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-On the GTX 1080 Ti of the older Pascal generation, the fused step is 2.36 to 2.73 times faster than the dense step (\cref{tab:pascal}).
-Its peak memory is at most 0.45 of the peak memory of the dense step. The steps have the same order as on the RTX 2080 Ti
-on three of the four SAEs. On Gemma~3 1B, the threshold step is slower than the separate step.
+On the GTX 1080 Ti of the older Pascal generation, the fused step is 2.36 to 2.73 times faster than the
+dense step (\cref{tab:pascal}). Its peak memory is at most 0.45 of the peak memory of the dense step. The
+steps have the same order as on the RTX 2080 Ti on three of the four SAEs. On Gemma~3 1B, the threshold
+step is slower than the separate step.
 
 \begin{table}[htbp]
   \centering
@@ -1417,24 +1429,30 @@ on three of the four SAEs. On Gemma~3 1B, the threshold step is slower than the 
   \end{tabular}
 \end{table}
 
-\subsection{Training Setup}\label{sec:ablation-training}
+\section{Training Setup}\label{app:training-setup}
 
-\code{sae\_lens} starts $\bdec$ at zero. With this start, 19,944 of the 20,480 latents of Gemma~3 270M are
-dead after 1500 steps (\cref{tab:dead}). This run used the dense step. We think that the activations of this
-model share a large offset, which gives the same few latents the largest scores for every token. The
-trained inputs support this (\cref{tab:inputs}). In both Gemma~3 models, the mean activation explains
-83\% to 89\% of the mean square norm of the activations, and each activation has a cosine similarity of
-0.98 to 0.99 with the mean. In both Qwen3 models, the mean explains 6\%. A $\bdec$ that starts at the mean activation subtracts the mean before the encoder. It leaves
-13,955 latents dead. \citet{gao2024} remove the offset with the geometric median. The AuxK loss trains only dead latents, and a latent is dead only after the
-dead window. A window of 500 steps therefore starts the AuxK term earlier than a window of 2441 steps. With the
-mean and a window of 500 steps, the AuxK term revives most latents of every model (\cref{fig:dead}). With a
-window of 2441 steps, the geometric median leaves fewer latents dead than the mean. Unit-norm decoder rows
-and a lower learning rate leave more.
+In \code{sae\_lens}, the initial value of $\bdec$ is zero. With this start, 19,944 of the 20,480 latents
+of Gemma~3 270M are dead after 1500 steps (\cref{tab:dead}). We used the dense step for this run. We think
+that the activations of this model have a large common offset. We also think that, because of this
+offset, the same few latents have the largest scores for every token.
+
+The trained inputs are consistent with this explanation (\cref{tab:inputs}). In both Gemma~3 models,
+83\% to 89\% of the mean square norm of the activations is due to the mean activation. Each activation
+has a cosine similarity of 0.98 to 0.99 with the mean. In both Qwen3 models, the share of the mean is 6\%.
+
+If the initial value of $\bdec$ is the mean activation, we subtract the mean before the encoder. With this
+start, 13,955 latents are dead. \citet{gao2024} remove the offset with the geometric median. We train
+only dead latents with the AuxK loss, and a latent is dead only after the dead window. With a window of
+500 steps, the AuxK term therefore starts earlier than with a window of 2441 steps.
+
+With the mean, a window of 500 steps and the AuxK term, most dead latents of every model become active
+again (\cref{fig:dead}). With a window of 2441 steps, fewer latents are dead with the geometric median
+than with the mean. With unit-norm decoder rows and a lower learning rate, more latents are dead.
 
 \begin{table}[htbp]
   \centering
-  \caption{Runs on Gemma~3 270M with $n = 20{,}480$. Dead at the end counts the latents that did not fire in
-    the last 1000 steps of the 5000-step runs and in the last 500 steps of the 1500-step runs.}
+  \caption{Runs on Gemma~3 270M with $n = 20{,}480$. Dead at the end is the number of latents that were not
+    selected in the last 1000 steps of the 5000-step runs and in the last 500 steps of the 1500-step runs.}
   \label{tab:dead}
   \begin{tabular}{rlrlrr}
     \toprule
@@ -1454,57 +1472,29 @@ and a lower learning rate leave more.
 \begin{figure}[htbp]
   \centering
   \includegraphics{../figures/report/dead_latents.pdf}
-  \caption{Share of latents that did not fire in the last 500 steps, over training, for each base model, with
-    $\bdec$ at the mean and a dead window of 500 steps.}
+  \caption{Share of latents that were not selected in the last 500 steps, over training, for each base
+    model, with $\bdec$ at the mean and a dead window of 500 steps.}
   \label{fig:dead}
 \end{figure}
 
-In the SAE of Qwen3 0.6B, 28\% of the latents are dead at the end, in the dense run and in our run. The two runs end with
-nearly the same number. The dead latents therefore come from this model and layer with this setup, and not
-from the kernels. We did not find the cause.
-
-\section{Limitations}\label{sec:limitations}
-
-We did not measure the DRAM traffic of the fused encoder, because the cluster does not permit the hardware
-counters. The candidate table is 12.8 times smaller than the table of scores on Qwen3 0.6B (\cref{tab:keep}),
-but this is an estimate of the traffic. The value of $T$ comes from a model that assumes that a token's top
-latents fall into the tiles independently. The model matches the last training batch and 20 validation batches of each of our four SAEs,
-but we tested it on only these four SAEs. An SAE that breaks this assumption falls back more often, so its
-step is slower. Its selection stays the same as with a dense top-$k$. We ran the step benchmark of the fused step on the
-trained SAEs four times on the RTX 2080 Ti and twice on the L40S, and the benchmarks of the encoder, the
-backward kernels and the decoder twice. We profiled the stages of the fused step three times. We trained every SAE from four seeds. The runs over seeds of the two larger models are on another GPU than their
-runs of \cref{tab:train}. Most runs see 20.5 million tokens, which is few next to published SAEs. Only one
-pair, on Gemma~3 270M, sees 205 million tokens. The dense runs of Gemma~3 1B and Qwen3 1.7B in
-\cref{tab:train} used two GPUs, so their energy includes a second GPU, which runs the base model. All results are for TopK SAEs in 32-bit floats. We did not write kernels for BatchTopK~\citep{bussmann2024}
-or JumpReLU~\citep{rajamanoharan2024} SAEs, whose number of active latents changes from token to token.
-
-\section*{Links}
-
-The code, the job scripts and the result files of every table and figure are in the
-\href{https://github.com/HariAakash646/PAIA-Project}{project repository}. Its readme contains the command for
-each result.
-
-\clearpage
-\bibliographystyle{rivendell}
-\bibliography{references}
-
-\clearpage
-\appendix
-% The appendix heading is a bookmark above the lettered sections, so they nest under it.
-\pdfbookmark[0]{Appendix}{appendix}
+In the SAE of Qwen3 0.6B, 28\% of the latents are dead at the end, in the dense run and in our run. At the
+end of the two runs, the numbers of dead latents are nearly the same. The dead latents are therefore a
+property of this model and layer with this setup. The kernels are not their cause. We did not find the
+cause.
 
 \section{Separate Step Results}\label{app:sparse}
 
-The separate step has four implementations of its three operations, called backends. The gather backend is plain
-PyTorch, which gathers the selected rows into a $B \times k \times d$ tensor. The OpenAI backend calls the Triton
-kernels of \citet{gao2024}. The Triton backend runs one program per token in blocks of 16 latents and 128 columns.
-The CUDA backend is the one of \cref{sec:decoder}, with \code{scatter\_add} as a CUB sort and one block row per
-latent.
+The separate step has four implementations of its three operations, called backends. The gather backend is
+plain PyTorch code, in which we gather the selected rows into a $B \times k \times d$ tensor. The OpenAI
+backend uses the Triton kernels of \citet{gao2024}. The Triton backend has one program per token, with
+blocks of 16 latents and 128 columns. The CUDA backend is the one of \cref{sec:decoder}, with
+\code{scatter\_add} as a CUB sort and one block row per latent.
 
 \begin{table}[htbp]
   \centering
-  \caption{Median time in milliseconds of one \code{sparse\_decode} call on the RTX 2080 Ti. The random inputs
-    used an earlier CUDA kernel with one value per thread, and the trained inputs the current one.}
+  \caption{Median time in milliseconds of one \code{sparse\_decode} call on the RTX 2080 Ti. For the random
+    inputs, we used an earlier CUDA kernel with one value per thread, and for the trained inputs, the
+    current kernel.}
   \label{tab:decode}
 \begin{tabular}{lrrrrrrr}
     \toprule
@@ -1520,16 +1510,17 @@ latent.
   \end{tabular}
 \end{table}
 
-On random inputs, about half of the selected values are zero (\cref{tab:decode}). The OpenAI kernel skips the
-rows whose value is zero, so it is the fastest there. The values of a trained SAE are almost all positive. On
-trained inputs, the OpenAI kernel therefore loads every row and is the slowest of the three GPU backends. The gather step runs
-out of memory with dead latents on the three largest shapes, because the AuxK term gathers a
-$B \times \kaux \times d$ tensor (\cref{tab:sparse-step}).
+On random inputs, about half of the selected values are zero (\cref{tab:decode}). In their kernel,
+\citet{gao2024} skip the rows whose value is zero, so this kernel is the fastest on random inputs. The
+values of a trained SAE are almost all positive. On trained inputs, every row is therefore loaded in the
+OpenAI kernel, and this kernel is the slowest of the three GPU backends. With dead latents, the GPU memory
+is not sufficient for the gather step on the three largest shapes (\cref{tab:sparse-step}). The cause is
+the $B \times \kaux \times d$ tensor of gathered rows for the AuxK term.
 
 \begin{table}[htbp]
   \centering
   \caption{Step time in milliseconds of the separate step with each backend and of the baselines, on random inputs,
-    on the RTX 2080 Ti. OOM marks a step that ran out of memory.}
+    on the RTX 2080 Ti. OOM means that the GPU memory was not sufficient for the step.}
   \label{tab:sparse-step}
 \begin{tabular}{lrrrrrrr}
     \toprule
@@ -1550,8 +1541,9 @@ $B \times \kaux \times d$ tensor (\cref{tab:sparse-step}).
 
 \begin{table}[htbp]
   \centering
-  \caption{DRAM bytes read by one CUDA \code{sparse\_decode} call on random inputs on the RTX 4090, from Nsight Compute, against an
-    estimate that counts every selected row and one that counts each distinct row once.}
+  \caption{DRAM bytes of the reads of one CUDA \code{sparse\_decode} call on random inputs on the RTX 4090,
+    from Nsight Compute, against an estimate with every selected row and an estimate with each distinct
+    row once.}
   \label{tab:counters}
 \begin{tabular}{lrrrr}
     \toprule
@@ -1570,9 +1562,9 @@ $B \times \kaux \times d$ tensor (\cref{tab:sparse-step}).
 \begin{table}[htbp]
   \centering
   \caption{Kernel time per step in milliseconds of the fused step on the trained SAEs, by stage, on the RTX 2080 Ti.
-    The sparse kernels are the two fused backward kernels and \code{sparse\_decode}. The optimizer column includes
-    the gradient clipping, and the elementwise column includes the time that the profiler links to no
-    operation.}
+    The sparse kernels are the two fused backward kernels and \code{sparse\_decode}. The optimizer column
+    includes the gradient clipping, and the elementwise column includes the time with no link to an
+    operation in the profile.}
   \label{tab:fused-stages}
 \begin{tabular}{lrrrrrr}
     \toprule
@@ -1591,9 +1583,10 @@ $B \times \kaux \times d$ tensor (\cref{tab:sparse-step}).
   \centering
   \caption{The values of \cref{fig:ceiling}, the kernel time of the fused step in units of the dense encoder product.
     The encoder selection is the time of the fused encoder above the dense product. It also contains the
-    difference between the two products and the candidates for the AuxK term. The dense decoder product also runs for the AuxK
-    term. For Qwen3 0.6B and Gemma 3 1B, the profiler links the dense encoder product to four of the five
-    profiled steps. We therefore divide its time by 0.8.}
+    difference between the two products and the candidates for the AuxK term. The dense step also contains
+    a second decoder product for the AuxK term. For Qwen3 0.6B and Gemma 3 1B, the dense encoder product
+    has a link to only four of the five profiled steps in the profile. We therefore divide its time by
+    0.8.}
   \label{tab:ceiling}
   \begin{tabular}{llrrrr}
     \toprule
@@ -1615,25 +1608,46 @@ $B \times \kaux \times d$ tensor (\cref{tab:sparse-step}).
   \end{tabular}
 \end{table}
 
-The time of the dense step is much more than the time of the six encoder products of \cref{tab:cost}. With dead
-latents, the dense step runs the decoder product and its two gradients a second time for the AuxK term, on a second
-$B \times n$ table. Each of these products therefore needs about twice the time of the encoder product
-(\cref{tab:ceiling}). The count of \cref{tab:cost} has each product once and has no AuxK term.
+The time of the dense step is much more than the time of the six encoder products of \cref{tab:cost}. With
+dead latents, the dense step contains the decoder product and its two gradients a second time for the
+AuxK term. These products use a second $B \times n$ table. Each of these products therefore needs about
+twice the time of the encoder product (\cref{tab:ceiling}). The count of \cref{tab:cost} has each product
+once and has no AuxK term.
 
 \section{Tests}\label{app:tests}
 
-We test every kernel against the 64-bit reference and the rounding bound. We use shapes with empty inputs, a
-single token, the $\kaux$ of the AuxK term, and sizes that are not multiples of the tile sizes. They use 32-bit and
-64-bit indices. The tests of the fused encoder compare the candidates of each tile with a dense per-tile top $T$, and they
-compare the selection with \code{torch.topk}. In one test, we force every token to fall back with a bias that puts
-the whole top $k$ into one tile. The tests of the fused backward kernels run every strategy on uniform, Zipf and fully repeated indices. The full
-training step of every backend and strategy passes the gradient check against \code{sae\_lens}, with and without
-dead latents. The suite has 699 passed and 41 skipped tests on the RTX 2080 Ti. It has 531 passed and 209 skipped tests
-on the GTX 1080 Ti. The skipped tests need Triton or \code{torch.compile}, which need the Volta generation or newer,
-or two GPUs. On the L40S, 697 tests pass, 41 are skipped and 2 fail. The two failures are the same test of the threshold
-encoder, for the Triton and the CUDA kernel, on a single token. With one token, the threshold is the token's own
-$k$-th largest score, so a difference in rounding can leave fewer than $k$ scores above it. The token then falls back.
-Its selection still matches \code{torch.topk}, but the test also requires that some token does not fall back.
+We test every kernel against the 64-bit reference and the rounding bound. We use shapes with empty inputs,
+a single token, the $\kaux$ of the AuxK term, and sizes that are not multiples of the tile sizes. The tests
+contain 32-bit and 64-bit indices. In the tests of the fused encoder, we compare the candidates of each
+tile with a dense per-tile top $T$. We also compare the selection with \code{torch.topk}. In one test, we
+choose a bias for which the whole top $k$ of every token is in one tile. Every token then has a fallback.
+
+In the tests of the fused backward kernels, we run every strategy on uniform, Zipf and fully repeated
+indices. The gradient check against \code{sae\_lens} is successful for the full training step of every
+backend and strategy, with and without dead latents. The suite has 699 passed and 41 skipped tests on the
+RTX 2080 Ti. It has 531 passed and 209 skipped tests on the GTX 1080 Ti. The skipped tests need Triton or
+\code{torch.compile}, which need the Volta generation or newer, or two GPUs.
+
+On the L40S, the suite has 697 passed, 41 skipped and 2 failed tests. The two failures are the same test
+of the threshold encoder, for the Triton and the CUDA kernel, on a single token. With one token, the
+threshold is the $k$-th largest score of the token itself. After a difference in rounding, fewer than $k$
+scores can therefore be above the threshold. We then compute the token again densely.
+
+The selection of this token is still the same as with \code{torch.topk}. However, the test also requires
+at least one token without a fallback. On the RTX 4090, the suite has the same result as on the L40S, with
+the same two failures. On the RTX 4090, the gradient check against \code{sae\_lens} is successful, with a
+largest relative error of $5.9 \times 10^{-7}$.
+
+In our first attempt, the three CUDA runs of Qwen3 1.7B on the L40S did not start. The cause was a
+failure of the gradient check before training. In its batch of 256 tokens, one token has two dead latents
+whose scores differ by $6 \times 10^{-7}$ at the cut-off of the AuxK selection. The rounding of this
+difference is in opposite directions in the fused encoder and in cuBLAS. The selected latent for this
+token is therefore different in the two steps. The output of each fused kernel is within about $10^{-6}$
+of a dense reference.
+
+We now leave out such near-ties in the check (\cref{sec:correctness}). For this SAE, we leave out 18 of
+the 256 tokens, and the largest relative error of the gradients of the other tokens is
+$9.6 \times 10^{-7}$.
 
 \section{Platform}\label{app:platform}
 
@@ -1644,13 +1658,14 @@ Its selection still matches \code{torch.topk}, but the test also requires that s
     driver 580.178.04.
   \item The third GPU is an L40S of the Ada generation, with compute capability 8.9 and 48~GB of memory, on driver
     620.70.06. It has a peak bandwidth of 864~GB/s.
-  \item The hardware counters of the separate step come from an RTX 4090 of the Ada generation, on driver 535.261.03.
+  \item The fourth GPU is an RTX 4090 of the Ada generation, with compute capability 8.9 and 24~GB of memory, on drivers
+    535.261.03 and 575.57.08. It has a peak bandwidth of 1008~GB/s. All counter values are from this GPU.
   \item The software is CUDA 12.6, Python 3.12, PyTorch 2.14.1, Triton 3.8.0, \code{sae\_lens} 6.54.5, and CUTLASS
     from the \code{nvidia-cutlass} package.
   \item The \code{sparsify} baseline is version 1.3.3 at commit \code{42c0645}, and the OpenAI kernels are at commit
     \code{4965b94}, both unchanged.
-  \item Energy comes from NVML through the \code{nvidia-ml-py} package, and the profiles from Nsight Systems, Nsight
-    Compute and the PyTorch profiler.
+  \item The energy values are from NVML, through the \code{nvidia-ml-py} package. The profiles are from
+    Nsight Systems, Nsight Compute and the PyTorch profiler.
 \end{enumerate}
 
 \end{document}

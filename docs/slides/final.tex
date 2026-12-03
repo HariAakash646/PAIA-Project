@@ -4,8 +4,8 @@
 \setbeamertemplate{frametitle continuation}{}
 \usetikzlibrary{positioning,arrows.meta,fit,calc,decorations.pathreplacing}
 \usepackage{array}
-% The slide figures, from this directory in the repository and from a copy of the deck next to it.
-\graphicspath{{../figures/report/}{../figures/slides/}}
+% The slide figures.
+\graphicspath{{../figures/slides/}}
 
 % Uncomment to print each slide's speaker notes on a page after it.
 % \setbeameroption{show notes}
@@ -39,7 +39,7 @@
 
 \title{Fused Kernels for Sparse Autoencoders}
 \subtitle{}
-\event{Sparse and fused CUDA kernels that shorten the training step of top-$k$ sparse autoencoders on NVIDIA GPUs.}
+\event{Sparse and fused CUDA kernels for the training step of TopK sparse autoencoders on NVIDIA GPUs.}
 \date{}
 \author[Kulkarni, Aakash K, Rangnekar]{%
   \begin{tabular}{@{}l@{\hspace{1.6em}}l@{\hspace{1.6em}}l@{}}
@@ -53,82 +53,68 @@
   \titlepage
   \vfill
   \centering
-  {\usebeamercolor[fg]{inverted text}\small\href{https://github.com/HariAakash646/PAIA-Project}{github.com/HariAakash646/PAIA-Project}}
+  {\usebeamercolor[fg]{inverted text}\small
+    \href{https://github.com/HariAakash646/PAIA-Project}{github.com/HariAakash646/PAIA-Project}\\[0.3em]
+    \href{https://github.com/gamemaker1/fused-kernels-sae}{github.com/gamemaker1/fused-kernels-sae}\par}
 \end{frame}
 
 \Section{Motivation}
 
-\begin{frame}{Motivation and Problem}
-  \begin{itemize}\small
-    \item A sparse autoencoder (SAE) writes each activation of a language model as a sparse sum of learned features, called latents.
-    \item Researchers train SAEs in large suites, so the cost depends on the time of one training step. According to Lieberum et al.\ (2024), Gemma Scope contains more than 400 SAEs.
-    \item A TopK SAE keeps the $k$ largest of its $n$ latents for each token, but the dense step computes all $n$ of them.
+\begin{frame}{Background and Problem}
+  \begin{itemize}\setlength{\itemsep}{0.4em}
+    \item Researchers use sparse autoencoders (SAEs) to find concepts in a language model. An SAE is trained to reconstruct each activation from a smaller number $k$ of its $n$ latents, so that each latent can stand for one concept (Bricken et al., 2023).
+    \item In a TopK SAE, we keep the $k$ latents with the largest scores, 32 of 32,768 for Qwen3 0.6B.
+    \item Training is expensive. Gemma Scope has more than 400 SAEs, trained with more than a fifth of the compute of GPT-3 (Lieberum et al., 2024).
+    \item With the kernels of Gao et al.\ (2024), \texttt{sparsify} and FlexSAE (2025), the work after the selection is cheaper. But all $n$ scores of each token are still kept in GPU memory before the selection.
   \end{itemize}
-  \centering
-  \resizebox{0.85\linewidth}{!}{%
-\begin{tikzpicture}[node distance=4.5mm and 4.5mm]
-    \node[tensor] (x) {$x$};
-    \node[library, right=of x] (enc) {encoder\\ product};
-    \node[wide, right=of enc] (p) {$p$, $B \times n$};
-    \node[library, right=of p] (topk) {top-$k$};
-    \node[wide, right=of topk] (z) {$z$, $B \times n$};
-    \node[library, right=of z] (dec) {decoder\\ product};
-    \node[tensor, right=of dec] (loss) {$\hat{x}$, loss};
-    \node[tensor, below=9mm of loss] (gx) {$\partial \hat{x}$};
-    \node[library, left=of gx] (decb) {decoder\\ backward};
-    \node[wide, left=of decb] (gz) {$\partial z$, $B \times n$};
-    \node[library, left=of gz] (encb) {encoder\\ backward};
-    \node[tensor, left=of encb] (grads) {$\partial \Wenc$, $\partial \Wdec$,\\ $\partial b$};
-    \node[library, left=of grads] (adam) {Adam};
-    \foreach \a/\b in {x/enc, enc/p, p/topk, topk/z, z/dec, dec/loss, loss/gx, gx/decb, decb/gz,
-      gz/encb, encb/grads, grads/adam}
-      \draw[flow] (\a) -- (\b);
-  \end{tikzpicture}}
 
-  \vspace{0.2em}
-  {\scriptsize The dense training step of \texttt{sae\_lens}. Each rose tensor has $B \times n$ values in GPU memory.}
-
-  \raggedright
-  \begin{itemize}\small
-    \item Five of the six products multiply tables that are almost all zeros. Only the encoder product needs every score.
-    \item In evaluations 1 and 2, we made these five products sparse and then fused the selection into the encoder.
-  \end{itemize}
+  \vspace{0.4em}
+  \begin{block}{Open Problem}
+    How can we select the top $k$ latents inside the encoder kernel, without writing all scores to GPU memory? How does this change the speed, the memory traffic, the energy and the quality of the SAEs?
+  \end{block}
 \end{frame}
 
-\Section{Literature}
+\Section{Progress}
 
-\begin{frame}{Related Work}
-  \begin{itemize}
-    \item Gao et al.\ (2024) train TopK SAEs at scale and introduce the AuxK loss, which trains the latents that no token selects.
-    \item Gao et al.\ also release kernels for the sparse products after the top-$k$ selection.
-    \item The \texttt{sparsify} library of EleutherAI has a sparse step, but its AuxK loss omits the encoder gradient.
-    \item The \texttt{sae\_lens} library contains the dense step that we use as the reference for speed and quality.
-  \end{itemize}
-
-  \vspace{0.6em}
-  \begin{block}{Open Problem}
-    In each of these steps, the encoder product and the top-$k$ selection are dense. Each step therefore still writes a table of $B \times n$ scores to GPU memory.
-  \end{block}
+\begin{frame}{Progress}
+  \vspace{0.3em}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.47\linewidth}
+      \textbf{Evaluation 1}
+      \begin{itemize}\small
+        \item We reproduced and compared the baselines: \texttt{sae\_lens} with and without \texttt{torch.compile}, the kernels of Gao et al., and \texttt{sparsify}.
+        \item We wrote the sparse kernels for the decoder and the gradients (contribution 1).
+        \item The step was 2.35 to 2.62 times faster than the dense step, on an RTX 4090 with random inputs.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\linewidth}
+      \textbf{Evaluation 2}
+      \begin{itemize}\small
+        \item We wrote the fused encoder, in which we compute the scores and the selection together (contributions 1 and 2).
+        \item We wrote the sorted backward kernels (contribution 3).
+        \item The step was about 3 times faster than the compiled dense step, on an RTX 2080 Ti.
+      \end{itemize}
+    \end{column}
+  \end{columns}
 \end{frame}
 
 \Section{Contributions}
 
 \begin{frame}{Contributions}
-  Our step writes no table of $B \times n$ scores. Up to floating-point rounding, it selects the same top $k$ as the dense step.
-
-  \vspace{0.6em}
   \begin{enumerate}
-    \item We wrote a fused encoder that selects the top $k$ inside the encoder product. A check marks the rare tokens whose top $k$ a tile can hide, and the step computes only these tokens again with a dense product.
-    \item We wrote fused backward kernels. Each kernel computes the gradients of one layer in one ordered pass, without atomic additions, so its output is the same on every run.
-    \item We measured the step on trained SAEs of four language models on an RTX 2080 Ti and an L40S. We trained each SAE from four seeds.
+    \item We wrote fused CUDA kernels for the encoder and the decoder of a TopK SAE, for the training step.
+    \item In the encoder kernel, we compute the scores and select the top latents together.
+    \item In the backward kernels, we sort the selections by latent. So we read the weights of each selected latent once, and we need no atomic additions.
+    \item With these kernels, the training step is faster and uses less energy than the dense step of \texttt{sae\_lens}, and the SAEs have the same quality.
+    \item We released the kernels as a library for \texttt{sae\_lens}, at \href{https://github.com/gamemaker1/fused-kernels-sae}{\texttt{github.com/gamemaker1/fused-kernels-sae}}.
   \end{enumerate}
 \end{frame}
 
 \Section{Method}
 
-\begin{frame}{Fused Step}
+\begin{frame}{Our Training Step}
   \centering
-  \resizebox{\linewidth}{!}{%
+\resizebox{\linewidth}{!}{%
 \begin{tikzpicture}[node distance=4.5mm and 4.5mm]
     \node[tensor] (x) {$x$};
     \node[kernel, right=of x] (k1) {fused encoder:\\ product and top $T$ per tile};
@@ -152,14 +138,14 @@
 
   \vspace{0.6em}
   \raggedright
-  \begin{itemize}
-    \item The encoder product stays dense, because the top $k$ of a token depends on all of its scores.
-    \item The fused encoder writes only a few candidates per token, and \texttt{torch.topk} selects the $k$ latents from them.
-    \item The decoder and both backward kernels use only the selected latents, also for the AuxK loss. So no tensor of $B \times n$ values reaches GPU memory.
+  \begin{itemize}\small
+    \item Pink boxes are our kernels, and dark grey boxes are PyTorch calls.
+    \item In the forward pass, we compute the scores and keep the $T$ largest scores of each tile of 128 latents as candidates, in one kernel. Then we select the top $k$ from the candidates, and we reconstruct the activation from the $k$ latents.
+    \item In the backward pass, we compute the gradients of the decoder in one kernel and those of the encoder in one kernel. For the input gradient, we use the same sparse kernel as for the reconstruction.
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Fused Encoder}
+\begin{frame}{Selection Inside the Encoder}
   \centering
   \resizebox{0.85\linewidth}{!}{%
 \begin{tikzpicture}[v/.style={draw=black!40, minimum width=6.5mm, minimum height=6mm},
@@ -190,15 +176,14 @@
   \vspace{0.4em}
   \raggedright
   \begin{itemize}\small
-    \item Each thread block keeps the $T$ largest scores of each token in its tile of 128 latents. The step does not write the other scores to GPU memory.
-    \item If one tile holds more than $T$ of the top $k$, the candidates miss a score, as for token B.
-    \item A check marks every such token, and the step computes the marked tokens again with a dense product.
-    \item We set $T$ from a Poisson model. In our measurements, the check marked few tokens.
-    \item Our first encoder used one threshold for all tokens. On trained SAEs, it computed most tokens again.
+    \item We split the latents into tiles of 128. In each tile, we keep the $T$ largest scores of each token as candidates. Then we select the top $k$ from the candidates.
+    \item If one tile has more than $T$ of the top $k$ of a token, we miss a score, as for token B. We find every token where this can happen, and we compute all its scores again.
+    \item We chose $T$ so that this is rare. On 81,920 held-out tokens of each SAE, we computed at most 3 tokens again.
+    \item In Evaluation 2, we first used one cut-off score for all tokens. With it, we computed more than 86\% of the tokens again.
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Fused Backward Kernels}
+\begin{frame}{Gradient Kernels}
   \centering
   \resizebox{\linewidth}{!}{%
 \begin{tikzpicture}[lab/.style={font=\scriptsize, text=black!70, align=center},
@@ -212,7 +197,7 @@
     \foreach \t in {1,3,4} \draw[accent, thick] (t\t) -- (l7);
     \foreach \t in {2,5} \draw[plum, thick] (t\t) -- (l3);
     \node[lab] at (0.8, 0.95) {selections};
-    % Sorted by latent: one run per latent.
+    % The selections, sorted by latent, with one run for each latent.
     \foreach \l/\c [count=\i] in {3/plum, 3/plum, 7/accent, 7/accent, 7/accent}
       \node[lat, draw=\c, fill=\c!20, minimum width=6mm] (s\i) at (3.0 + \i*0.62, -0.75) {\l};
     \draw[decorate, decoration={brace, amplitude=3pt, mirror}, plum] (3.35, -1.1) -- (4.6, -1.1)
@@ -220,7 +205,7 @@
     \draw[decorate, decoration={brace, amplitude=3pt, mirror}, accent] (4.85, -1.1) -- (6.75, -1.1)
       node[midway, below=3pt, lab, text=accent] {run of 7};
     \node[lab] at (4.85, 0.95) {sorted by latent, once};
-    % One block per run: the weight row is loaded once and serves every selection.
+    % One block for each run. The block reads the weight row once for all selections of the run.
     \node[strip, fill=accent!70] (w) at (9.4, 0.5) {};
     \node[lab, anchor=east] at (8.15, 0.5) {$\Wdec[7]$};
     \foreach \t/\y in {1/-0.2, 3/-0.65, 4/-1.1} {
@@ -241,77 +226,71 @@
   \vspace{0.6em}
   \raggedright
   \begin{itemize}
-    \item In trained SAEs, many tokens select the same latents. Separate kernels read the weight row of such a latent once for each token.
-    \item We sort the selections by latent once. Then one thread block reads each weight row once and writes its gradient row once.
-    \item Each gradient row has one writer, so the kernels need no atomic additions. Each sum has a fixed order, so the kernels give the same gradients on every run.
+    \item In trained SAEs, many tokens of a batch often select the same latent. With one thread block for each token, we read the decoder weights of such a latent once for each of these tokens.
+    \item So we sort the selections by latent once. Then, with one thread block for each latent, we read its decoder weights once and write its gradient once.
+    \item Thus no two thread blocks write the same gradient row, and we need no atomic additions. With atomic additions in place of the sort, our step was 6\% to 47\% slower on the RTX 2080 Ti.
   \end{itemize}
 \end{frame}
 
 \Section{Results}
 
-\begin{frame}{Step Time and Quality}
+\begin{frame}{Step Time and Training Quality}
   \centering
-  \footnotesize
-  \renewcommand{\arraystretch}{1.1}
-  \begin{tabular}{@{}l r r r r r r@{}}
-    \hline
-    & \multicolumn{4}{c}{\textbf{RTX 2080 Ti}} & \multicolumn{2}{c}{\textbf{L40S}} \\
-    \textbf{Model} & \textbf{Compiled} & \textbf{OpenAI} & \textbf{Ours} & \textbf{Speedup} & \textbf{Ours} & \textbf{Speedup} \\
-    \hline
-    Gemma 3 270M & 108.5 & 61.5 & \textbf{36.4} & 2.98 & \textbf{16.5} & 2.84 \\
-    Qwen3 0.6B & 241.6 & 117.1 & \textbf{83.4} & 2.90 & \textbf{34.5} & 2.82 \\
-    Gemma 3 1B & 316.6 & 187.7 & \textbf{104.2} & 3.04 & \textbf{43.2} & 2.81 \\
-    Qwen3 1.7B & 450.8 & 305.5 & \textbf{145.5} & 3.10 & \textbf{60.3} & 2.79 \\
-    \hline
-  \end{tabular}
+  \includegraphics[width=0.94\linewidth]{final_step_time}
 
-
-  \vspace{0.2em}
-  {\scriptsize Step time in milliseconds on the trained SAEs, from one run on each GPU. Compiled is the dense step of \texttt{sae\_lens} under \texttt{torch.compile}, and the speedup is relative to it. OpenAI is a step with the dense encoder, \texttt{torch.topk} and the kernels of Gao et al.}
-
-  \vspace{1.2em}
-  \begin{tabular}{@{}l c c c c@{}}
+  \vspace{0.5em}
+  {\scriptsize\setlength{\tabcolsep}{3pt}
+  \resizebox{\linewidth}{!}{\begin{tabular}{lcccccc}
     \hline
-    & \multicolumn{2}{c}{\textbf{Explained variance}} & \multicolumn{2}{c}{\textbf{CE increase}} \\
-    \textbf{Model} & \textbf{Dense} & \textbf{Ours} & \textbf{Dense} & \textbf{Ours} \\
+    & \multicolumn{2}{c}{Explained variance} & \multicolumn{2}{c}{CE increase} & \multicolumn{2}{c}{Range of dead latents} \\
+    Model, 4 seeds & dense & \textbf{ours} & dense & \textbf{ours} & dense & \textbf{ours} \\
     \hline
-    Gemma 3 270M & 0.9717 $\pm$ 0.0002 & 0.9719 $\pm$ 0.0003 & 0.350 $\pm$ 0.005 & 0.347 $\pm$ 0.005 \\
-    Qwen3 0.6B & 0.9919 $\pm$ 0.0001 & 0.9919 $\pm$ 0.0001 & 0.186 $\pm$ 0.001 & 0.184 $\pm$ 0.003 \\
-    Gemma 3 1B & 0.9612 $\pm$ 0.0002 & 0.9612 $\pm$ 0.0002 & 0.385 $\pm$ 0.013 & 0.382 $\pm$ 0.006 \\
-    Qwen3 1.7B & 0.9792 $\pm$ 0.0002 & 0.9793 $\pm$ 0.0001 & 0.072 $\pm$ 0.003 & 0.074 $\pm$ 0.002 \\
+    Gemma 3 270M & $0.9717 \pm 0.0002$ & $\mathbf{0.9719 \pm 0.0003}$ & $0.350 \pm 0.005$ & $\mathbf{0.347 \pm 0.005}$ & 474--574 & \textbf{480--516} \\
+    Qwen3 0.6B & $0.9919 \pm 0.0001$ & $\mathbf{0.9919 \pm 0.0001}$ & $0.186 \pm 0.001$ & $\mathbf{0.184 \pm 0.003}$ & 9,143--13,437 & \textbf{9,326--14,574} \\
+    Gemma 3 1B & $0.9612 \pm 0.0002$ & $\mathbf{0.9612 \pm 0.0002}$ & $0.385 \pm 0.013$ & $\mathbf{0.382 \pm 0.006}$ & 2,018--4,169 & \textbf{1,773--3,283} \\
+    Qwen3 1.7B & $0.9792 \pm 0.0002$ & $\mathbf{0.9793 \pm 0.0001}$ & $0.072 \pm 0.003$ & $\mathbf{0.074 \pm 0.002}$ & 93--190 & \textbf{105--176} \\
     \hline
-  \end{tabular}
+  \end{tabular}}\par}
 
-
-  \vspace{0.2em}
-  {\scriptsize Mean and standard deviation over four seeds, on held-out text. CE increase is the rise in the loss of the language model when the SAE output replaces its activations.}
 \end{frame}
 
-\begin{frame}{Time per Part of the Step}
+\begin{frame}{Time and Speedup per Part}
   \centering
-  \includegraphics[width=\linewidth]{time_parts}
+  \includegraphics[width=0.96\linewidth]{final_time_parts}
 
   \vspace{0.4em}
-  {\scriptsize Kernel time of our step on the RTX 2080 Ti, by part, in units of one dense encoder product. The black line marks the dense step.}
+  \includegraphics[width=0.96\linewidth]{final_part_speedups}
+\end{frame}
+
+\begin{frame}{Memory Traffic and Energy}
+  \centering
+  \includegraphics[width=\linewidth]{final_dram}
+
+  \vspace{0.6em}
+  \raggedright
+  \begin{itemize}\small
+    \item For the scores and the selection, our step has 6.8 to 10.5 times less DRAM traffic than the step of Evaluation 1. For the whole step, it has 1.6 to 2.5 times less.
+    \item On all three GPUs, our step uses 2.6 to 3.3 times less GPU energy than the compiled dense step, measured with NVML.
+    \item In whole training runs on the RTX 2080 Ti, which also run the language model, we used 36\% to 45\% less energy per billion tokens than with the uncompiled dense step.
+  \end{itemize}
 \end{frame}
 
 \Section{Conclusion}
 
-\begin{frame}{Conclusion and Future Work}
+\begin{frame}{Conclusion and Limitations}
   \textbf{Conclusion}
-  \begin{itemize}\small
-    \item Our step writes no table of $B \times n$ scores. Up to floating-point rounding, it selects the same top $k$ as the dense step.
-    \item On trained SAEs of four models and two GPUs, our step is about 3 times faster than the compiled dense step.
-    \item For each model and metric, the means of the two steps differ by less than the larger standard deviation over seeds.
-    \item Our step takes the kernel time of 3.5 to 4.7 dense encoder products, and no TopK step can take less than one.
+  \begin{itemize}\footnotesize\setlength{\itemsep}{0.3em}
+    \item We select the top latents while we compute the scores, so we never keep the scores of all tokens of a batch in GPU memory. We select the same latents as the dense step.
+    \item Our step is 2.90 to 3.10 times faster than the compiled dense step on an RTX 2080 Ti, and 2.45 to 2.84 times faster on an L40S and an RTX 4090. In the same runs, our step uses 2.6 to 3.3 times less GPU energy. These are the trained SAEs, in one run on each GPU.
+    \item Over four seeds, for each model, the mean explained variance and the mean CE increase of our SAEs differ from those of the dense SAEs by less than the larger standard deviation.
+    \item We released our kernels at \href{https://github.com/gamemaker1/fused-kernels-sae}{\texttt{github.com/gamemaker1/fused-kernels-sae}}, as a library for \texttt{sae\_lens} that other researchers can use.
   \end{itemize}
 
-  \vspace{0.4em}
-  \textbf{Future Work}
-  \begin{itemize}\small
-    \item Run the fused encoder on tensor cores, because its product is now the largest part of the step and uses only the ordinary arithmetic units.
-    \item Extend the kernels to BatchTopK and JumpReLU SAEs, which keep a different number of latents for each token.
-    \item Measure the memory traffic of the fused encoder with hardware counters.
+  \vspace{0.3em}
+  \textbf{Limitations}
+  \begin{itemize}\footnotesize\setlength{\itemsep}{0.3em}
+    \item Our kernels are only for TopK SAEs in 32-bit floats, and they do not use tensor cores. So they cannot train JumpReLU SAEs, such as those of Gemma Scope, or SAEs in 16-bit floats.
+    \item Most of our runs have 20.5 million tokens. Published suites use billions of tokens for each SAE.
   \end{itemize}
 \end{frame}
 

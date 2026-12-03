@@ -168,7 +168,7 @@ variance in training.
 ### Figures
 
 ```sh
-fsae plot --slides
+fsae plot --final
 fsae plot --report
 ```
 

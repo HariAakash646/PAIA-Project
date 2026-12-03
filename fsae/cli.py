@@ -206,14 +206,12 @@ def main(arguments: list[str] | None = None) -> None:
     plot.add_argument(
         "--out",
         type=Path,
-        help="figure directory (default: docs/figures, or docs/figures/slides with --slides)",
-    )
-    plot.add_argument(
-        "--slides", action="store_true", help="draw the slide figures from the newest step and stage results"
+        help="figure directory (default: docs/figures, docs/figures/slides with --final)",
     )
     plot.add_argument(
         "--report", action="store_true", help="draw the report figures at the size of the report"
     )
+    plot.add_argument("--final", action="store_true", help="draw the figures of the final slides")
     plot.set_defaults(command=run_plot)
 
     summary = commands.add_parser("summary", help="compare the speed and quality of the training runs")
@@ -478,16 +476,16 @@ def run_evaluate(options: argparse.Namespace) -> None:
 def run_plot(options: argparse.Namespace) -> None:
     from fsae.evaluation.plots import latest_runs, plot_run
 
+    if options.final:
+        from fsae.evaluation.final import draw_final
+
+        for path in draw_final(options.out or FIGURES_DIR / "slides", options.results_dir):
+            print(f"wrote {path}")
+        return
     if options.report:
         from fsae.evaluation.slides import draw_report
 
         for path in draw_report(options.out or FIGURES_DIR / "report", options.results_dir):
-            print(f"wrote {path}")
-        return
-    if options.slides:
-        from fsae.evaluation.slides import draw
-
-        for path in draw(options.out or FIGURES_DIR / "slides", options.results_dir):
             print(f"wrote {path}")
         return
     runs = options.runs or latest_runs(options.results_dir)

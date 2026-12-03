@@ -167,5 +167,5 @@ def bad_inputs(case):
     ],
 )
 def test_rejects_invalid_metadata(case):
-    with pytest.raises(RuntimeError, match="sparse_dot:"):
+    with pytest.raises(RuntimeError, match="sparse_dot"):
         load_backend("cuda").sparse_dot(*bad_inputs(case))

@@ -35,14 +35,15 @@ class SparseTopKTrainingSAE(TopKTrainingSAE):
 
     The weights, config and saved files are the same as TopKTrainingSAE's, so a trained SAE loads as
     a normal "topk" SAE. The encode and decode methods, which the evaluations use, stay on the
-    inherited PyTorch code. Each subclass sets `backend`. Use `training_sae_class` to get one.
+    inherited PyTorch code. Each subclass sets `backend`, as a class attribute or before it calls
+    this method. Use `training_sae_class` to get one, or fsae.FusedTopKTrainingSAE.
     """
 
     backend: KernelBackend
 
     def __init__(self, config, use_error_term=False):
-        if not hasattr(type(self), "backend"):
-            raise TypeError(f"{type(self).__name__} must set a `backend` class attribute")
+        if not hasattr(self, "backend"):
+            raise TypeError(f"{type(self).__name__} must set `backend` before it calls this method")
         super().__init__(config, use_error_term)
         if self.cfg.dtype != "float32":
             raise ValueError(f"the {self.backend.name} kernels expect float32 weights")

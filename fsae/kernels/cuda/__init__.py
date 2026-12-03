@@ -1,13 +1,10 @@
 """
-The kernels written in CUDA C++.
+The CUDA kernels, as PyTorch operators.
 
-The extension is compiled with torch.utils.cpp_extension the first time a kernel is called, and the
-build is cached. After editing a file in csrc/, the next call rebuilds it.
-
-The build needs nvcc from a CUDA toolkit with the same major version as torch, which is 12. On ada,
-`module load u22/cuda/12.6` provides it. The CUTLASS headers come from the nvidia-cutlass package.
-Each GPU architecture has its own build directory, so a build for the 2080 Ti (sm_75) is never loaded
-on the 1080 Ti (sm_61).
+We compile the kernels at the first call, with nvcc from CUDA
+12 and the CUTLASS headers in FSAE_CUTLASS_INCLUDE or in the nvidia-cutlass package. The build goes
+to FSAE_BUILD_DIR, to scratch/cuda_build in a checkout of the repository, or to ~/.cache/fused_sae,
+with one directory for each GPU architecture.
 """
 
 import functools
@@ -18,7 +15,8 @@ from pathlib import Path
 import torch
 
 from fsae.kernels.base import KernelBackend
-from fsae.paths import SCRATCH_DIR
+from fsae.kernels.cuda.fakes import register_fakes
+from fsae.paths import REPO_ROOT, SCRATCH_DIR
 
 SOURCE_DIR = Path(__file__).parent / "csrc"
 SOURCES = (
@@ -30,28 +28,50 @@ SOURCES = (
     "encoder.cu",
     "backward.cu",
 )
+NAMESPACE = "fused_sae"
 
 
-@functools.cache
-def extension():
+def build_root() -> Path:
+    if "FSAE_BUILD_DIR" in os.environ:
+        return Path(os.environ["FSAE_BUILD_DIR"])
+    if (REPO_ROOT / "pyproject.toml").exists() and (REPO_ROOT / "fsae").is_dir():
+        return SCRATCH_DIR / "cuda_build"
+    return Path.home() / ".cache" / "fused_sae"
+
+
+def cutlass_include() -> Path:
+    # An import of cutlass_library loads the CUTLASS Python tools, so we only find its directory.
+    return (
+        Path(importlib.util.find_spec("cutlass_library").submodule_search_locations[0]) / "source" / "include"
+    )
+
+
+def compile_extension():
     from torch.utils.cpp_extension import load
 
     major, minor = torch.cuda.get_device_capability()
     os.environ.setdefault("TORCH_CUDA_ARCH_LIST", f"{major}.{minor}")
-    directory = SCRATCH_DIR / "cuda_build" / f"sm_{major}{minor}"
+    directory = build_root() / f"sm_{major}{minor}"
     directory.mkdir(parents=True, exist_ok=True)
-    # nvidia-cutlass installs the CUTLASS headers inside the cutlass_library package. Its location is
-    # looked up without importing it, because the import loads the CUTLASS Python tools.
-    cutlass = Path(importlib.util.find_spec("cutlass_library").submodule_search_locations[0])
-    return load(
+    cutlass = os.environ.get("FSAE_CUTLASS_INCLUDE") or cutlass_include()
+    load(
         name="fused_sae_cuda",
         sources=[str(SOURCE_DIR / name) for name in SOURCES],
         # The -lineinfo flag lets ncu and compute-sanitizer show source lines.
         extra_cuda_cflags=["-O3", "-lineinfo", "--expt-relaxed-constexpr"],
-        extra_include_paths=[str(cutlass / "source" / "include")],
+        extra_include_paths=[str(cutlass)],
         build_directory=str(directory),
+        is_python_module=False,
         verbose=False,
     )
+    register_fakes(lambda name: f"{NAMESPACE}::{name}")
+    return getattr(torch.ops, NAMESPACE)
+
+
+@functools.cache
+def extension():
+    """Returns the operators of csrc/ops.h, as attributes such as `sparse_decode`."""
+    return compile_extension()
 
 
 def sparse_decode(indices: torch.Tensor, values: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
