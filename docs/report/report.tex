@@ -81,7 +81,7 @@ gradients of each layer in one pass over the selected latents. We test our step 
 Gemma~3 and Qwen3 models on an RTX 2080 Ti. It is 2.90 to 3.10 times faster than the compiled dense step
 and uses about a third of the energy. It is 1.4 to 2.1 times faster than a step with the sparse kernels of
 OpenAI, and 2.8 times faster than the compiled step on an L40S. SAEs trained with our kernels have the same explained variance as densely
-trained SAEs to within 0.0006. Two of these four training runs used an earlier version of our encoder.
+trained SAEs to within 0.0006, which is about the spread between seeds.
 \end{abstract}
 
 \section{Introduction}\label{sec:intro}
@@ -119,8 +119,8 @@ Our contributions are these.
     than the compiled dense step and 1.40 to 2.10 times faster than the step with the OpenAI kernels. It
     uses 2.9 to 3.2 times less energy per step. On an L40S, it is 2.79 to 2.84 times faster than the
     compiled step. We split each speedup into the parts of the step (\cref{sec:components}). SAEs trained with our
-    kernels are within 0.0006 of the dense SAEs in explained variance, from one training run per model
-    (\cref{sec:results}).
+    kernels are within 0.0006 of the dense SAEs in explained variance, and within 0.0003 for runs from the
+    same seed (\cref{sec:results}).
   \item We compare two encoder designs, four ways to add the weight gradients, and a decoder that
     shares weight rows between tokens. We also compare three kinds of input and two GPUs. On a batch of each trained SAE,
     an encoder with one threshold for all tokens recomputes more than 86\% of the tokens densely
@@ -536,7 +536,16 @@ We tested the assumption on the last training batch of each trained SAE (\cref{t
 popularity of the latents does not break it in these batches. The share of pairs of a token and a tile with at least two of the token's
 top $k$ is 0.5\% to 2.6\%, within 8\% of the Poisson value on every SAE. No tile holds $T$ or more of a
 token's top $k$ in any of the four batches of 4096 tokens, so no token falls back. The most that one tile
-holds is $T - 1$. The model predicts that between 0.05 and 0.3 of the 4096 tokens fall back.
+holds is $T - 1$. The model predicts that between 0.05 and 0.3 of the 4096 tokens fall back. Over the 500 logged steps of each
+training run, the mean number of tokens that fall back per step is 0.01 to 0.61 (\cref{tab:fallback}). This
+is below the model on three SAEs and about twice the model on Qwen3 1.7B, where it is at most 9 tokens.
+
+The training batches come from the same text as the training. We therefore also tested the model on 20 new
+batches of 4096 tokens per SAE from the validation split, which the base model computes. Over these
+batches, the share of pairs with at least two of a token's top $k$ stays within 3\% of its mean in every batch.
+Its mean is within 2\% of the Poisson value on three SAEs and 10\% below it on Gemma~3 1B. In these
+81,920 tokens per SAE, 0, 2, 1 and 3 tokens fall back on the four SAEs, at most 2 in one batch. The
+model predicts 1.0, 4.8, 3.0 and 5.7 tokens. A tile holds $T$ of a token's top $k$ only on Qwen3 1.7B.
 
 The AuxK loss needs the $\kaux$ largest scores among the dead latents, from the same product. The kernel
 takes a mask of the dead latents. It writes the $T_{\mathrm{aux}}$ largest scores of dead latents of each
@@ -904,14 +913,16 @@ We judge the fused step against three targets. The step must be at least 3 times
 step on Qwen3 0.6B and at least 2.5 times faster on Qwen3 1.7B. SAEs trained with it must have an explained
 variance within 0.01 of the dense SAEs.
 
-\subsection{Correctness}
+\subsection{Correctness}\label{sec:correctness}
 
 We compare every kernel output with the same computation in 64-bit floats. A 32-bit sum of $k$ products
 in any order lies within $(k + 1)\, u \sum_j |v_j w_j|$ of the exact sum, where $u = 2^{-24}$, and a kernel
 that drops or repeats a term lies far outside this bound. We also check a full training step of each
 implementation against the dense step with the same weights and inputs. For each parameter, the largest
-difference between the two gradients, divided by the largest gradient entry, must be below $10^{-4}$. A
-training run starts only after this check passes. \Cref{app:tests} lists the tests.
+difference between the two gradients, divided by the largest gradient entry, must be below $10^{-4}$. The
+check leaves out each token whose $k$-th and $(k+1)$-th largest score, in the top-$k$ or the AuxK
+selection, differ by less than $10^{-5}$ of its largest score, because 32-bit rounding can select either
+latent there. A training run starts only after this check passes. \Cref{app:tests} lists the tests.
 
 \subsection{Measurement}
 
@@ -937,12 +948,14 @@ therefore use its spread over runs on the same inputs as the variation between r
 different nodes of the cluster. Over five runs on random inputs, the median of the compiled step varies
 by 2.6\% to 4.5\% of its mean for each shape. Over two to four runs on trained inputs, it varies by 3.2\%
 to 5.3\%. We therefore treat a difference of less than about 5\% as inside the variation between runs.
-We also ran the fused step three times on the trained SAEs. Its median varies by 1.8\% to 2.5\% on three
-SAEs and by 11\% on Gemma~3 270M, where one run had a coefficient of variation of 9\% within the run.
+We also ran the fused step four times on the trained SAEs, once in the benchmark of the accumulation
+strategies (\cref{tab:strategies}). Its median varies by 2.3\% to 2.9\% on three SAEs and by 12\% on
+Gemma~3 270M, where one run had a coefficient of variation of 9\% within the run.
 
-We train each SAE once, from one seed, so the quality results have no interval over seeds. As a scale for
-the noise, we use the interquartile range of the explained variance on single training batches. Over
-the last 500 steps of each run, this range is 0.004 to 0.015 (\cref{tab:train}).
+We train each SAE of \cref{tab:train} once. As a scale for the noise of one run, we use the interquartile
+range of the explained variance on single training batches. Over the last 500 steps of each run, this range
+is 0.004 to 0.015. We also trained every SAE from three more seeds, which gives the spread over seeds
+(\cref{sec:seeds}).
 
 \subsection{Training}
 
@@ -973,9 +986,9 @@ sum over both GPUs. Our runs of all four models fit on one GPU.
 
 The fused step is 2.90 to 3.10 times faster than the compiled step on the trained SAEs of all four models
 (\cref{tab:fused}). The target of 2.5 times on Qwen3 1.7B is met by a margin of 24\%. The target of three
-times on Qwen3 0.6B is not met in this run, where the speedup is 2.90. We ran the same comparison three times
-on trained inputs. On Qwen3 0.6B, the speedups of the three runs are 3.03, 2.97 and 2.90, so the
-fused step meets this target in only one run. Over the three runs and four SAEs, the speedups are 2.83 to 3.14. The GPU draws a
+times on Qwen3 0.6B is not met in this run, where the speedup is 2.90. We ran the same comparison four times
+on trained inputs. On Qwen3 0.6B, the speedups of the four runs are 3.03, 2.97, 2.90 and 3.00, so the
+fused step meets this target in two of the four runs. Over the four runs and four SAEs, the speedups are 2.83 to 3.14. The GPU draws a
 similar power in both steps, so the shorter fused step uses 2.9 to 3.2 times less energy per step.
 
 The fused step is 1.40 to 2.10 times faster than the OpenAI step, which runs the kernels of
@@ -1033,6 +1046,8 @@ backward kernels run twice, the second time for the AuxK term with up to $d/2$ s
 
 The speedup of the whole step is an average over parts that speed up by very different factors
 (\cref{tab:components}). We split the kernel time of each step in one profiler run into the same parts.
+Two more profiler runs on the RTX 2080 Ti give speedups within 7\% of the table for every part, and
+total speedups within 2.2\%.
 Encoder and top-$k$ are the encoder product and the selection after it. Decode is the reconstruction and the
 input gradient. The decoder backward is the latent gradient and the decoder weight gradient, and the
 encoder backward is the encoder weight and bias gradients. Every part includes the second pass for the
@@ -1090,14 +1105,21 @@ faster than the OpenAI kernels on all four SAEs.
 
 On all four models, the SAEs trained with our kernels have the same explained variance as the dense
 SAEs to within 0.0006 (\cref{tab:train}). This meets the target of 0.01. Each difference is smaller than
-the spread between single training batches. With one seed, we therefore cannot say which implementation
-is better. The cross-entropy increases differ by 0.006 to 0.024. Our SAE has the smaller increase on
-three models and the larger one on Qwen3 1.7B, where it also has 627 dead latents against 190.
+the spread between single training batches, and \cref{sec:seeds} shows that it is also within the spread
+between seeds. The cross-entropy increases differ by 0.006 to 0.014. Our SAE has the smaller increase on
+three models and the larger one on Qwen3 1.7B, where it has 105 dead latents against 190.
 
-Training with our kernels takes 16\% to 38\% fewer hours and 35\% to 45\% less energy per $10^9$ tokens.
-The loop also runs the base model, which computes the activations and which our kernels do not change.
-The whole loop is therefore faster by a smaller factor than the step. Our runs of Gemma~3 1B and Qwen3 1.7B used the
-threshold encoder, so their steps are slower than the fused step of \cref{tab:fused}.
+The training step with our kernels is 3.05 to 4.32 times faster than the dense step. Training takes 20\% to
+38\% fewer hours and 36\% to 45\% less energy per $10^9$ tokens. The loop also runs the base model, which
+computes the activations and which our kernels do not change. The whole loop is therefore faster by a
+smaller factor than the step. The step times in training differ from those of \cref{tab:fused}, which come
+from the last batch and the dead latents of one earlier run per model.
+
+Our runs of 20.5 million tokens are short, so we also trained a dense and a CUDA SAE of Gemma~3 270M for
+50,000 steps, 205 million tokens, both from seed 4. The two SAEs have the same explained variance of 0.9812,
+against 0.972 after 5000 steps, and cross-entropy increases of 0.177 and 0.177. Neither has a dead latent.
+On the nodes of these two runs, the CUDA step is 3.48 times faster than the dense step (22.4 against
+78.0~ms), and the CUDA run takes 33\% fewer hours and uses 34\% less energy.
 
 \begin{table}[htbp]
   \centering
@@ -1115,9 +1137,53 @@ threshold encoder, so their steps are slower than the fused step of \cref{tab:fu
     Qwen3 0.6B & dense & 277.0 & 36.9 & 8.64 & 0.9920 & 0.0048 & 0.186 & 9,143 \\
     & ours & \textbf{84.4} & \textbf{23.0} & \textbf{5.50} & 0.9921 & 0.0043 & 0.179 & 9,326 \\
     Gemma 3 1B & dense & 338.8 & 44.5 & 14.56 & 0.9609 & 0.0130 & 0.404 & 2,018 \\
-    & ours & \textbf{132.0} & \textbf{33.6} & \textbf{8.05} & 0.9611 & 0.0101 & 0.380 & 2,193 \\
+    & ours & \textbf{111.2} & \textbf{32.9} & \textbf{7.94} & 0.9611 & 0.0111 & 0.389 & 2,400 \\
     Qwen3 1.7B & dense & 478.0 & 70.1 & 22.03 & 0.9790 & 0.0116 & 0.068 & 190 \\
-    & ours & \textbf{248.4} & \textbf{58.9} & \textbf{14.25} & 0.9788 & 0.0139 & 0.080 & 627 \\
+    & ours & \textbf{110.6} & \textbf{55.8} & \textbf{13.17} & 0.9793 & 0.0133 & 0.076 & 105 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Seeds}\label{sec:seeds}
+
+We trained the dense and the CUDA SAE of each model from three more seeds, 1, 2 and 3
+(\cref{tab:seeds}). A dense run and a CUDA run with the same seed start from the same weights. The runs of
+Gemma~3 270M and Qwen3 0.6B are on the RTX 2080 Ti, and those of Gemma~3 1B and Qwen3 1.7B on the L40S,
+whose single GPU also runs the base model. The table also counts the runs of \cref{tab:train} as a fourth
+seed, which is not paired. In our first attempt, the three CUDA runs of Qwen3 1.7B on the L40S did not
+train, because the gradient check before training failed. In its batch of 256 tokens, one token has two
+dead latents whose scores differ by $6 \times 10^{-7}$ at the cut-off of the AuxK selection. The fused
+encoder and cuBLAS round this difference in opposite directions, so the two steps select different latents
+for this token. Each fused kernel matches a dense reference to about $10^{-6}$. The check now leaves out
+such near-ties (\cref{sec:correctness}). It leaves out 18 of the 256 tokens for this SAE, and the worst
+relative gradient error of the other tokens is $9.6 \times 10^{-7}$.
+
+Over the seeds, the explained variance of each model and implementation has a standard deviation of 0.0001
+to 0.0003. For each pair of runs with the same seed, the explained variances of the CUDA and the dense SAE
+differ by at most 0.0003. The mean cross-entropy increase of the CUDA SAEs is 0.002 to 0.003 smaller than
+that of the dense SAEs on three models, which is less than the larger of the two standard deviations over
+the seeds. On Qwen3 1.7B, it is 0.002 larger, which is also less than the larger standard deviation. The number of dead latents depends strongly on the seed. On Qwen3 0.6B, it is 9,143 to
+14,574.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Mean and standard deviation over seeds of the explained variance, the cross-entropy increase
+    and the dead latents, over the runs of \cref{tab:train} and the runs from seeds 1, 2 and 3.}
+  \label{tab:seeds}
+\begin{tabular}{llrrrrrr}
+    \toprule
+    & & & \multicolumn{2}{c}{Explained variance} & \multicolumn{2}{c}{CE increase} & \\
+    \cmidrule(lr){4-5} \cmidrule(lr){6-7}
+    Model & Step & Seeds & Mean & SD & Mean & SD & Dead \\
+    \midrule
+    Gemma 3 270M & dense & 4 & 0.9717 & 0.0002 & 0.350 & 0.005 & 474--574 \\
+    & ours & 4 & 0.9719 & 0.0003 & 0.347 & 0.005 & 480--516 \\
+    Qwen3 0.6B & dense & 4 & 0.9919 & 0.0001 & 0.186 & 0.001 & 9,143--13,437 \\
+    & ours & 4 & 0.9919 & 0.0001 & 0.184 & 0.003 & 9,326--14,574 \\
+    Gemma 3 1B & dense & 4 & 0.9612 & 0.0002 & 0.385 & 0.013 & 2,018--4,169 \\
+    & ours & 4 & 0.9612 & 0.0002 & 0.382 & 0.006 & 1,773--3,283 \\
+    Qwen3 1.7B & dense & 4 & 0.9792 & 0.0002 & 0.072 & 0.003 & 93--190 \\
+    & ours & 4 & 0.9793 & 0.0001 & 0.074 & 0.002 & 105--176 \\
     \bottomrule
   \end{tabular}
 \end{table}
@@ -1129,14 +1195,15 @@ threshold encoder, so their steps are slower than the fused step of \cref{tab:fu
 On all four trained SAEs, the per-tile encoder is faster than the dense product with \code{torch.topk}
 (\cref{tab:encoder}). The threshold encoder is 1.7 to 1.8 times slower than the dense product with
 \code{torch.topk}. On one batch of each trained
-SAE, the threshold encoder recomputes 3,555 to 3,638 of the 4096 tokens densely. In training, it recomputed
-2,443 and 2,512 tokens per logged step on average. In this benchmark, the
+SAE, the threshold encoder recomputes 3,555 to 3,638 of the 4096 tokens densely. In our first training runs of
+Gemma~3 1B and Qwen3 1.7B, which used the threshold encoder, it recomputed 2,443 and 2,512 tokens per logged
+step on average. In this benchmark, the
 threshold is the 2\% quantile of the $k$-th largest scores of the same batch. So only about 82 tokens can
 have fewer than $k$ candidates, and 3,473 to 3,556 tokens had more than $4k$ candidates and overflowed. The
 scores of the trained tokens therefore differ widely in size, as in \cref{fig:threshold}. On random
 inputs, 66 to 85 tokens fall back, which is close to the 2\% with fewer than $k$ candidates. The
 per-tile encoder recomputes no token in this benchmark. In the training runs, which log the fallback every
-10 steps, it recomputed at most 2 tokens in a step (\cref{tab:fallback}). The per-tile selection adds 2.3 to 3.3~ms to the
+10 steps, it recomputed at most 9 tokens in a step (\cref{tab:fallback}). The per-tile selection adds 2.3 to 3.3~ms to the
 CUTLASS product, and \code{torch.topk} adds 3.1 to 7.1~ms to the cuBLAS product.
 
 The comparison of the two products depends on how we measure them. In this benchmark, the dense product
@@ -1144,7 +1211,8 @@ is a cuBLAS product followed by a separate bias addition. It runs at 10.0 to 12.
 product at 12.1 to 12.4~TFLOP/s. Inside the dense step, the profiler measures the cuBLAS product at 13.6 to
 15.1~TFLOP/s, faster than the CUTLASS product. We did not find the cause of this difference. In the full
 steps, the fused encoder with its top-$k$ takes 13.3 to 46.5~ms. The dense product with \code{torch.topk}
-takes 16.5 to 55.6~ms.
+takes 16.5 to 55.6~ms. A second run of the encoder benchmark agrees with
+\cref{tab:encoder} to within 3.3\% and has the same fallbacks to within one token.
 
 \begin{table}[htbp]
   \centering
@@ -1176,29 +1244,34 @@ takes 16.5 to 55.6~ms.
     \midrule
     Gemma 3 270M & per-tile & 1 & 0.01 & 7 \\
     Qwen3 0.6B & per-tile & 2 & 0.20 & 92 \\
-    Gemma 3 1B & threshold & 3,688 & 2,443 & 500 \\
-    Qwen3 1.7B & threshold & 3,703 & 2,512 & 500 \\
+    Gemma 3 1B & per-tile & 2 & 0.02 & 11 \\
+    Qwen3 1.7B & per-tile & 9 & 0.61 & 157 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
 \subsection{Accumulation Strategy}
 
-The chunk strategy is the fastest strategy for the backward kernels alone on every trained SAE
-(\cref{tab:strategies}). The sort strategy, which the fused step uses, is slower than the separate kernels
+The chunk strategy is the fastest strategy for the backward kernels alone on every SAE, with trained
+and with Zipf inputs (\cref{tab:strategies}). The sort strategy, which the fused step uses, is slower than the separate kernels
 on three of the four trained SAEs. With the sort strategy, the blocks of a few popular latents run long
 after the other blocks finish. The chunk strategy gives every block an equal chunk, which removes this
 imbalance. We did not measure the causes of the times of the atomic and range strategies.
 
-In the full step with the threshold encoder, the sort and chunk strategies have the same time to within
-1.5\% on three SAEs. On Qwen3 1.7B, the sort strategy is faster. The fused step therefore uses the sort
-strategy, which needs no fix-up kernel. We did not repeat this comparison with the per-tile encoder.
+In the full fused step, the sort and chunk strategies have the same time to within 1.4\% on three SAEs.
+On Qwen3 1.7B, the sort strategy is 13\% faster. The fused step therefore uses the sort strategy, which
+needs no fix-up kernel. In the full step, the atomic strategy is 6\% to 47\% slower than the sort strategy,
+and the range strategy 1.5 to 1.9 times slower. We ran the Zipf benchmark twice, on 18 November and on
+2 December. The times of the two runs agree to within 5\%, except for the encoder backward of the chunk
+strategy, which changed between the runs, and which the table gives for the second run. A second run of
+the benchmark on trained inputs agrees with the table to within 2.2\% for every kernel and SAE.
 
 \begin{table}[htbp]
   \centering
   \caption{Time in milliseconds of the decoder and encoder backward passes together, with the separate
     kernels, the OpenAI kernels and each strategy of the fused backward kernels, on the RTX 2080 Ti. The
-    last two columns are the whole threshold step with the sort and the chunk strategies.}
+    last two columns are the whole fused step, with the per-tile encoder, with the sort and the chunk
+    strategies.}
   \label{tab:strategies}
 \begin{tabular}{llrrrrrrrr}
     \toprule
@@ -1206,15 +1279,15 @@ strategy, which needs no fix-up kernel. We did not repeat this comparison with t
     \cmidrule(lr){5-8} \cmidrule(lr){9-10}
     Inputs & Shape & Separate & OpenAI & Sort & Atomic & Range & Chunk & Sort & Chunk \\
     \midrule
-    trained & \code{d640-n20k-k32} & 1.31 & 1.96 & 1.99 & 2.21 & 6.90 & \textbf{1.14} & 48.9 & \textbf{48.2} \\
-    trained & \code{d1024-n32k-k32} & 2.04 & 3.06 & 2.41 & 4.09 & 8.47 & \textbf{1.97} & \textbf{107.3} & 107.5 \\
-    trained & \code{d1152-n36k-k32} & 2.65 & 3.84 & 3.67 & 5.17 & 12.58 & \textbf{2.48} & \textbf{134.1} & 135.3 \\
-    trained & \code{d2048-n32k-k64} & 6.86 & 11.98 & 6.81 & 19.51 & 25.71 & \textbf{6.58} & \textbf{197.6} & 217.2 \\
+    trained & \code{d640-n20k-k32} & 1.31 & 1.96 & 1.99 & 2.21 & 6.90 & \textbf{1.14} & \textbf{36.2} & \textbf{36.2} \\
+    trained & \code{d1024-n32k-k32} & 2.04 & 3.06 & 2.41 & 4.09 & 8.47 & \textbf{1.97} & \textbf{82.5} & 83.2 \\
+    trained & \code{d1152-n36k-k32} & 2.65 & 3.84 & 3.67 & 5.17 & 12.58 & \textbf{2.48} & \textbf{103.1} & 104.5 \\
+    trained & \code{d2048-n32k-k64} & 6.86 & 11.98 & 6.81 & 19.51 & 25.71 & \textbf{6.58} & \textbf{144.0} & 163.1 \\
     \midrule
-    Zipf & \code{d640-n20k-k32} & 1.49 & 2.03 & 2.32 & 1.82 & 7.78 & \textbf{1.35} & & \\
-    Zipf & \code{d1024-n32k-k32} & 2.59 & 3.28 & 3.34 & 3.62 & 10.75 & \textbf{2.49} & & \\
-    Zipf & \code{d1152-n36k-k32} & 3.11 & 3.90 & 4.24 & 4.45 & 16.14 & \textbf{2.93} & & \\
-    Zipf & \code{d2048-n32k-k64} & \textbf{7.76} & 10.83 & 7.90 & 16.95 & 33.83 & 9.15 & & \\
+    Zipf & \code{d640-n20k-k32} & 1.53 & 2.06 & 2.36 & 1.81 & 7.97 & \textbf{1.26} & & \\
+    Zipf & \code{d1024-n32k-k32} & 2.68 & 3.27 & 3.29 & 3.57 & 11.07 & \textbf{2.29} & & \\
+    Zipf & \code{d1152-n36k-k32} & 3.22 & 3.89 & 4.31 & 4.39 & 16.62 & \textbf{2.75} & & \\
+    Zipf & \code{d2048-n32k-k64} & 8.12 & 10.81 & 8.11 & 16.86 & 34.63 & \textbf{7.28} & & \\
     \bottomrule
   \end{tabular}
 \end{table}
@@ -1226,7 +1299,10 @@ The shared-row decoder is correct on every test. However, it is 1.1 to 4.3 times
 a tile, and every thread loops over all of them. We did not measure how much time this work takes. On an
 RTX 4090 with random inputs, the plain decoder reads about as many DRAM bytes as one read of each distinct
 row (\cref{tab:counters}). Its L2 hit rate is 74\% to 88\%. We did not measure the counters on the
-RTX 2080 Ti, whose L2 cache is smaller. We therefore use the plain \code{sparse\_decode} in the fused step.
+RTX 2080 Ti, whose L2 cache is smaller. We therefore use the plain \code{sparse\_decode} in the fused step. A second
+run of the decoder benchmark agrees with \cref{tab:k2} and with the trained and the OpenAI, Triton and
+gather columns of \cref{tab:decode} to within 3.3\%, with two exceptions on \code{d640-n20k-k32}: the plain
+decoder on Zipf inputs is 18\% faster and the OpenAI kernel on trained inputs 6.5\% slower.
 
 \begin{table}[htbp]
   \centering
@@ -1392,13 +1468,14 @@ from the kernels. We did not find the cause.
 We did not measure the DRAM traffic of the fused encoder, because the cluster does not permit the hardware
 counters. The candidate table is 12.8 times smaller than the table of scores on Qwen3 0.6B (\cref{tab:keep}),
 but this is an estimate of the traffic. The value of $T$ comes from a model that assumes that a token's top
-latents fall into the tiles independently. The model matches the last batch of each of our four SAEs, but we
-tested it on only one batch per SAE. An SAE that breaks this assumption falls back more often, so its
+latents fall into the tiles independently. The model matches the last training batch and 20 validation batches of each of our four SAEs,
+but we tested it on only these four SAEs. An SAE that breaks this assumption falls back more often, so its
 step is slower. Its selection stays the same as with a dense top-$k$. We ran the step benchmark of the fused step on the
-trained SAEs three times on the RTX 2080 Ti and twice on the L40S, and the other benchmarks of the fused step once. We trained each SAE once, from one
-seed, on 20.5 million tokens, which is few next to published SAEs. Our runs of Gemma~3 1B and Qwen3 1.7B used
-the threshold encoder. The dense runs of these two models used two GPUs, so their energy includes a second GPU,
-which runs the base model. All results are for TopK SAEs in 32-bit floats. We did not write kernels for BatchTopK~\citep{bussmann2024}
+trained SAEs four times on the RTX 2080 Ti and twice on the L40S, and the benchmarks of the encoder, the
+backward kernels and the decoder twice. We profiled the stages of the fused step three times. We trained every SAE from four seeds. The runs over seeds of the two larger models are on another GPU than their
+runs of \cref{tab:train}. Most runs see 20.5 million tokens, which is few next to published SAEs. Only one
+pair, on Gemma~3 270M, sees 205 million tokens. The dense runs of Gemma~3 1B and Qwen3 1.7B in
+\cref{tab:train} used two GPUs, so their energy includes a second GPU, which runs the base model. All results are for TopK SAEs in 32-bit floats. We did not write kernels for BatchTopK~\citep{bussmann2024}
 or JumpReLU~\citep{rajamanoharan2024} SAEs, whose number of active latents changes from token to token.
 
 \section*{Links}

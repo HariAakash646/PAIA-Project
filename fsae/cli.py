@@ -225,6 +225,12 @@ def main(arguments: list[str] | None = None) -> None:
     )
     described.add_argument("--shapes", nargs="+", default=["models"], help=SHAPES_HELP)
     described.add_argument("--no-save", action="store_true", help="print the tables without saving the run")
+    described.add_argument(
+        "--batches",
+        type=int,
+        default=0,
+        help="also test the tile model on this many new validation batches, which runs the base models",
+    )
     described.set_defaults(command=run_inputs)
 
     parts = commands.add_parser("components", help="time and speedup of each component of the step")
@@ -499,7 +505,7 @@ def run_summary(options: argparse.Namespace) -> None:
 def run_inputs(options: argparse.Namespace) -> None:
     from fsae.evaluation.inputs import run_inputs_benchmark
 
-    run_inputs_benchmark(options.shapes, save=not options.no_save)
+    run_inputs_benchmark(options.shapes, save=not options.no_save, batches=options.batches)
 
 
 def run_components(options: argparse.Namespace) -> None:

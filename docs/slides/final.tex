@@ -1,0 +1,318 @@
+\documentclass[compress,10pt]{beamer}
+
+\usetheme{Arguelles}
+\setbeamertemplate{frametitle continuation}{}
+\usetikzlibrary{positioning,arrows.meta,fit,calc,decorations.pathreplacing}
+\usepackage{array}
+% The slide figures, from this directory in the repository and from a copy of the deck next to it.
+\graphicspath{{../figures/report/}{../figures/slides/}}
+
+% Uncomment to print each slide's speaker notes on a page after it.
+% \setbeameroption{show notes}
+\setbeamertemplate{note page}[plain]
+\setbeamerfont{note page}{size=\scriptsize}
+
+\newcommand{\etal}{et~al.\@}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\Wenc}{W_{\mathrm{enc}}}
+\newcommand{\Wdec}{W_{\mathrm{dec}}}
+\newcommand{\benc}{b_{\mathrm{enc}}}
+
+% The diagram colours of the report, light pink and plum shades.
+\definecolor{accent}{HTML}{C2477F}
+\definecolor{accentlight}{HTML}{F9DCE7}
+\definecolor{plum}{HTML}{7E3F8F}
+\definecolor{plumlight}{HTML}{ECDDF0}
+\definecolor{rose}{HTML}{F2B5CB}
+\definecolor{mauve}{HTML}{B486C0}
+
+% The diagram styles of the report. Grey boxes are data, pink boxes are our kernels, darker grey boxes
+% are PyTorch or library calls, and rose boxes are large tables of scores or latents in GPU memory.
+\tikzset{
+  tensor/.style={draw=black!45, fill=black!4, rounded corners=1.5pt, align=center, inner sep=3pt, minimum height=2.2em},
+  kernel/.style={draw=accent, fill=accentlight, rounded corners=1.5pt, align=center, inner sep=3pt, minimum height=2.2em},
+  library/.style={draw=black!55, fill=black!12, rounded corners=1.5pt, align=center, inner sep=3pt, minimum height=2.2em},
+  wide/.style={draw=plum, fill=rose!45, rounded corners=1.5pt, align=center, inner sep=3pt, minimum height=2.2em},
+  flow/.style={-{Stealth[length=4pt]}, thick, black!65},
+  label/.style={font=\scriptsize\itshape, anchor=west},
+}
+
+\title{Fused Kernels for Sparse Autoencoders}
+\subtitle{}
+\event{Sparse and fused CUDA kernels that shorten the training step of top-$k$ sparse autoencoders on NVIDIA GPUs.}
+\date{}
+\author[Kulkarni, Aakash K, Rangnekar]{%
+  \begin{tabular}{@{}l@{\hspace{1.6em}}l@{\hspace{1.6em}}l@{}}
+    Vedant Kulkarni & Hari Aakash K & Yajat Rangnekar \\
+    {\normalfont\small 2024101140} & {\normalfont\small 2024111001} & {\normalfont\small 2023114008}
+  \end{tabular}}
+
+\begin{document}
+
+\begin{frame}[plain]
+  \titlepage
+  \vfill
+  \centering
+  {\usebeamercolor[fg]{inverted text}\small\href{https://github.com/HariAakash646/PAIA-Project}{github.com/HariAakash646/PAIA-Project}}
+\end{frame}
+
+\Section{Motivation}
+
+\begin{frame}{Motivation and Problem}
+  \begin{itemize}\small
+    \item A sparse autoencoder (SAE) writes each activation of a language model as a sparse sum of learned features, called latents.
+    \item Researchers train SAEs in large suites, so the cost depends on the time of one training step. According to Lieberum et al.\ (2024), Gemma Scope contains more than 400 SAEs.
+    \item A TopK SAE keeps the $k$ largest of its $n$ latents for each token, but the dense step computes all $n$ of them.
+  \end{itemize}
+  \centering
+  \resizebox{0.85\linewidth}{!}{%
+\begin{tikzpicture}[node distance=4.5mm and 4.5mm]
+    \node[tensor] (x) {$x$};
+    \node[library, right=of x] (enc) {encoder\\ product};
+    \node[wide, right=of enc] (p) {$p$, $B \times n$};
+    \node[library, right=of p] (topk) {top-$k$};
+    \node[wide, right=of topk] (z) {$z$, $B \times n$};
+    \node[library, right=of z] (dec) {decoder\\ product};
+    \node[tensor, right=of dec] (loss) {$\hat{x}$, loss};
+    \node[tensor, below=9mm of loss] (gx) {$\partial \hat{x}$};
+    \node[library, left=of gx] (decb) {decoder\\ backward};
+    \node[wide, left=of decb] (gz) {$\partial z$, $B \times n$};
+    \node[library, left=of gz] (encb) {encoder\\ backward};
+    \node[tensor, left=of encb] (grads) {$\partial \Wenc$, $\partial \Wdec$,\\ $\partial b$};
+    \node[library, left=of grads] (adam) {Adam};
+    \foreach \a/\b in {x/enc, enc/p, p/topk, topk/z, z/dec, dec/loss, loss/gx, gx/decb, decb/gz,
+      gz/encb, encb/grads, grads/adam}
+      \draw[flow] (\a) -- (\b);
+  \end{tikzpicture}}
+
+  \vspace{0.2em}
+  {\scriptsize The dense training step of \texttt{sae\_lens}. Each rose tensor has $B \times n$ values in GPU memory.}
+
+  \raggedright
+  \begin{itemize}\small
+    \item Five of the six products multiply tables that are almost all zeros. Only the encoder product needs every score.
+    \item In evaluations 1 and 2, we made these five products sparse and then fused the selection into the encoder.
+  \end{itemize}
+\end{frame}
+
+\Section{Literature}
+
+\begin{frame}{Related Work}
+  \begin{itemize}
+    \item Gao et al.\ (2024) train TopK SAEs at scale and introduce the AuxK loss, which trains the latents that no token selects.
+    \item Gao et al.\ also release kernels for the sparse products after the top-$k$ selection.
+    \item The \texttt{sparsify} library of EleutherAI has a sparse step, but its AuxK loss omits the encoder gradient.
+    \item The \texttt{sae\_lens} library contains the dense step that we use as the reference for speed and quality.
+  \end{itemize}
+
+  \vspace{0.6em}
+  \begin{block}{Open Problem}
+    In each of these steps, the encoder product and the top-$k$ selection are dense. Each step therefore still writes a table of $B \times n$ scores to GPU memory.
+  \end{block}
+\end{frame}
+
+\Section{Contributions}
+
+\begin{frame}{Contributions}
+  Our step writes no table of $B \times n$ scores. Up to floating-point rounding, it selects the same top $k$ as the dense step.
+
+  \vspace{0.6em}
+  \begin{enumerate}
+    \item We wrote a fused encoder that selects the top $k$ inside the encoder product. A check marks the rare tokens whose top $k$ a tile can hide, and the step computes only these tokens again with a dense product.
+    \item We wrote fused backward kernels. Each kernel computes the gradients of one layer in one ordered pass, without atomic additions, so its output is the same on every run.
+    \item We measured the step on trained SAEs of four language models on an RTX 2080 Ti and an L40S. We trained each SAE from four seeds.
+  \end{enumerate}
+\end{frame}
+
+\Section{Method}
+
+\begin{frame}{Fused Step}
+  \centering
+  \resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[node distance=4.5mm and 4.5mm]
+    \node[tensor] (x) {$x$};
+    \node[kernel, right=of x] (k1) {fused encoder:\\ product and top $T$ per tile};
+    \node[tensor, right=of k1] (c) {candidates,\\ $B \times nT/128$};
+    \node[library, right=of c] (topk) {\code{torch.topk}};
+    \node[tensor, right=of topk] (v) {$v$, $B \times k$};
+    \node[kernel, right=of v] (dec) {\code{sparse\_decode}};
+    \node[tensor, right=of dec] (loss) {$\hat{x}$, loss};
+    \node[tensor, below=9mm of loss] (gx) {$\partial \hat{x}$};
+    \node[kernel, left=of gx] (k3) {fused decoder\\ backward};
+    \node[tensor, left=of k3] (gv) {$\partial v$, $\partial \Wdec$};
+    \node[library, left=of gv] (relu) {ReLU mask};
+    \node[kernel, left=of relu] (k4) {fused encoder\\ backward};
+    \node[tensor, left=of k4] (genc) {$\partial \Wenc$, $\partial \benc$};
+    \node[kernel, below=6mm of relu] (dx) {\code{sparse\_decode}};
+    \node[tensor, left=of dx] (gin) {$\partial x$};
+    \foreach \a/\b in {x/k1, k1/c, c/topk, topk/v, v/dec, dec/loss, loss/gx, gx/k3, k3/gv, gv/relu,
+      relu/k4, k4/genc, relu/dx, dx/gin}
+      \draw[flow] (\a) -- (\b);
+  \end{tikzpicture}}
+
+  \vspace{0.6em}
+  \raggedright
+  \begin{itemize}
+    \item The encoder product stays dense, because the top $k$ of a token depends on all of its scores.
+    \item The fused encoder writes only a few candidates per token, and \texttt{torch.topk} selects the $k$ latents from them.
+    \item The decoder and both backward kernels use only the selected latents, also for the AuxK loss. So no tensor of $B \times n$ values reaches GPU memory.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Fused Encoder}
+  \centering
+  \resizebox{0.85\linewidth}{!}{%
+\begin{tikzpicture}[v/.style={draw=black!40, minimum width=6.5mm, minimum height=6mm},
+      kept/.style={v, fill=accentlight}, lost/.style={v, draw=plum, fill=plum!70, text=white}]
+    \node[anchor=east] at (-0.2, 0) {token A};
+    \foreach \tile/\values in {0/{9,4,1}, 1/{7,1,0}, 2/{3,2,1}, 3/{8,6,2}} {
+      \foreach \value [count=\i] in \values {
+        \ifnum\i<3 \node[kept] at (\tile*2.6 + \i*0.7, 0) {\value};
+        \else \node[v] at (\tile*2.6 + \i*0.7, 0) {\value}; \fi
+      }
+      \node at (\tile*2.6 + 1.4, 0.6) {tile \the\numexpr\tile+1\relax};
+    }
+    \node[anchor=east] at (-0.2, -1.1) {token B};
+    \foreach \tile/\values in {0/{9,8,7}, 1/{4,1,0}, 2/{3,2,1}, 3/{2,1,0}} {
+      \foreach \value [count=\i] in \values {
+        \ifnum\i<3 \node[kept] at (\tile*2.6 + \i*0.7, -1.1) {\value};
+        \else
+          \ifnum\tile=0 \node[lost] at (\tile*2.6 + \i*0.7, -1.1) {\value};
+          \else \node[v] at (\tile*2.6 + \i*0.7, -1.1) {\value}; \fi
+        \fi
+      }
+    }
+  \end{tikzpicture}}
+
+  \vspace{0.2em}
+  {\scriptsize Per-tile selection with $T = 2$ and $k = 3$. The pink values are candidates. The purple value of token B is in its top 3, but it is not a candidate.}
+
+  \vspace{0.4em}
+  \raggedright
+  \begin{itemize}\small
+    \item Each thread block keeps the $T$ largest scores of each token in its tile of 128 latents. The step does not write the other scores to GPU memory.
+    \item If one tile holds more than $T$ of the top $k$, the candidates miss a score, as for token B.
+    \item A check marks every such token, and the step computes the marked tokens again with a dense product.
+    \item We set $T$ from a Poisson model. In our measurements, the check marked few tokens.
+    \item Our first encoder used one threshold for all tokens. On trained SAEs, it computed most tokens again.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Fused Backward Kernels}
+  \centering
+  \resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[lab/.style={font=\scriptsize, text=black!70, align=center},
+      tok/.style={circle, draw=black!45, fill=black!5, minimum size=5mm, inner sep=0pt, font=\scriptsize},
+      lat/.style={rectangle, rounded corners=1pt, minimum size=5mm, inner sep=1pt, font=\scriptsize},
+      strip/.style={minimum height=3.2mm, minimum width=2.4cm, inner sep=0pt}]
+    % Selections as edges between tokens and latents.
+    \foreach \t in {1,...,5} \node[tok] (t\t) at (0, 1.1 - \t*0.55) {$t_\t$};
+    \node[lat, draw=plum, fill=plumlight] (l3) at (1.6, -0.25) {3};
+    \node[lat, draw=accent, fill=accentlight] (l7) at (1.6, -1.25) {7};
+    \foreach \t in {1,3,4} \draw[accent, thick] (t\t) -- (l7);
+    \foreach \t in {2,5} \draw[plum, thick] (t\t) -- (l3);
+    \node[lab] at (0.8, 0.95) {selections};
+    % Sorted by latent: one run per latent.
+    \foreach \l/\c [count=\i] in {3/plum, 3/plum, 7/accent, 7/accent, 7/accent}
+      \node[lat, draw=\c, fill=\c!20, minimum width=6mm] (s\i) at (3.0 + \i*0.62, -0.75) {\l};
+    \draw[decorate, decoration={brace, amplitude=3pt, mirror}, plum] (3.35, -1.1) -- (4.6, -1.1)
+      node[midway, below=3pt, lab, text=plum] {run of 3};
+    \draw[decorate, decoration={brace, amplitude=3pt, mirror}, accent] (4.85, -1.1) -- (6.75, -1.1)
+      node[midway, below=3pt, lab, text=accent] {run of 7};
+    \node[lab] at (4.85, 0.95) {sorted by latent, once};
+    % One block per run: the weight row is loaded once and serves every selection.
+    \node[strip, fill=accent!70] (w) at (9.4, 0.5) {};
+    \node[lab, anchor=east] at (8.15, 0.5) {$\Wdec[7]$};
+    \foreach \t/\y in {1/-0.2, 3/-0.65, 4/-1.1} {
+      \node[strip, fill=black!15] (g\t) at (9.4, \y) {};
+      \node[lab, anchor=east] at (8.15, \y) {$g_{\t}$};
+    }
+    \node[strip, fill=plum!60] (dw) at (9.4, -1.85) {};
+    \node[lab, anchor=east] at (8.15, -1.85) {$\partial \Wdec[7]$};
+    \node[lab, anchor=west] at (10.75, 0.5) {loaded once};
+    \draw[flow] (9.4, -1.3) -- (9.4, -1.65);
+    \node[lab, anchor=west] at (10.75, -1.85) {$= \sum_t v_t\, g_t$, written once};
+    \node[lab, anchor=west] at (10.75, -0.65) {$\partial v_t = \langle g_t, \Wdec[7] \rangle$ for each $t$};
+    \node[lab] at (9.4, 0.95) {block for latent 7};
+    \draw[flow, accent] (6.95, -0.75) -- (7.45, -0.75);
+    \draw[flow, black!50] (2.0, -0.75) -- (3.25, -0.75);
+  \end{tikzpicture}}
+
+  \vspace{0.6em}
+  \raggedright
+  \begin{itemize}
+    \item In trained SAEs, many tokens select the same latents. Separate kernels read the weight row of such a latent once for each token.
+    \item We sort the selections by latent once. Then one thread block reads each weight row once and writes its gradient row once.
+    \item Each gradient row has one writer, so the kernels need no atomic additions. Each sum has a fixed order, so the kernels give the same gradients on every run.
+  \end{itemize}
+\end{frame}
+
+\Section{Results}
+
+\begin{frame}{Step Time and Quality}
+  \centering
+  \footnotesize
+  \renewcommand{\arraystretch}{1.1}
+  \begin{tabular}{@{}l r r r r r r@{}}
+    \hline
+    & \multicolumn{4}{c}{\textbf{RTX 2080 Ti}} & \multicolumn{2}{c}{\textbf{L40S}} \\
+    \textbf{Model} & \textbf{Compiled} & \textbf{OpenAI} & \textbf{Ours} & \textbf{Speedup} & \textbf{Ours} & \textbf{Speedup} \\
+    \hline
+    Gemma 3 270M & 108.5 & 61.5 & \textbf{36.4} & 2.98 & \textbf{16.5} & 2.84 \\
+    Qwen3 0.6B & 241.6 & 117.1 & \textbf{83.4} & 2.90 & \textbf{34.5} & 2.82 \\
+    Gemma 3 1B & 316.6 & 187.7 & \textbf{104.2} & 3.04 & \textbf{43.2} & 2.81 \\
+    Qwen3 1.7B & 450.8 & 305.5 & \textbf{145.5} & 3.10 & \textbf{60.3} & 2.79 \\
+    \hline
+  \end{tabular}
+
+
+  \vspace{0.2em}
+  {\scriptsize Step time in milliseconds on the trained SAEs, from one run on each GPU. Compiled is the dense step of \texttt{sae\_lens} under \texttt{torch.compile}, and the speedup is relative to it. OpenAI is a step with the dense encoder, \texttt{torch.topk} and the kernels of Gao et al.}
+
+  \vspace{1.2em}
+  \begin{tabular}{@{}l c c c c@{}}
+    \hline
+    & \multicolumn{2}{c}{\textbf{Explained variance}} & \multicolumn{2}{c}{\textbf{CE increase}} \\
+    \textbf{Model} & \textbf{Dense} & \textbf{Ours} & \textbf{Dense} & \textbf{Ours} \\
+    \hline
+    Gemma 3 270M & 0.9717 $\pm$ 0.0002 & 0.9719 $\pm$ 0.0003 & 0.350 $\pm$ 0.005 & 0.347 $\pm$ 0.005 \\
+    Qwen3 0.6B & 0.9919 $\pm$ 0.0001 & 0.9919 $\pm$ 0.0001 & 0.186 $\pm$ 0.001 & 0.184 $\pm$ 0.003 \\
+    Gemma 3 1B & 0.9612 $\pm$ 0.0002 & 0.9612 $\pm$ 0.0002 & 0.385 $\pm$ 0.013 & 0.382 $\pm$ 0.006 \\
+    Qwen3 1.7B & 0.9792 $\pm$ 0.0002 & 0.9793 $\pm$ 0.0001 & 0.072 $\pm$ 0.003 & 0.074 $\pm$ 0.002 \\
+    \hline
+  \end{tabular}
+
+
+  \vspace{0.2em}
+  {\scriptsize Mean and standard deviation over four seeds, on held-out text. CE increase is the rise in the loss of the language model when the SAE output replaces its activations.}
+\end{frame}
+
+\begin{frame}{Time per Part of the Step}
+  \centering
+  \includegraphics[width=\linewidth]{time_parts}
+
+  \vspace{0.4em}
+  {\scriptsize Kernel time of our step on the RTX 2080 Ti, by part, in units of one dense encoder product. The black line marks the dense step.}
+\end{frame}
+
+\Section{Conclusion}
+
+\begin{frame}{Conclusion and Future Work}
+  \textbf{Conclusion}
+  \begin{itemize}\small
+    \item Our step writes no table of $B \times n$ scores. Up to floating-point rounding, it selects the same top $k$ as the dense step.
+    \item On trained SAEs of four models and two GPUs, our step is about 3 times faster than the compiled dense step.
+    \item For each model and metric, the means of the two steps differ by less than the larger standard deviation over seeds.
+    \item Our step takes the kernel time of 3.5 to 4.7 dense encoder products, and no TopK step can take less than one.
+  \end{itemize}
+
+  \vspace{0.4em}
+  \textbf{Future Work}
+  \begin{itemize}\small
+    \item Run the fused encoder on tensor cores, because its product is now the largest part of the step and uses only the ordinary arithmetic units.
+    \item Extend the kernels to BatchTopK and JumpReLU SAEs, which keep a different number of latents for each token.
+    \item Measure the memory traffic of the fused encoder with hardware counters.
+  \end{itemize}
+\end{frame}
+
+\end{document}

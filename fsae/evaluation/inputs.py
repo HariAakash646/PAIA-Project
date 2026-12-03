@@ -17,6 +17,10 @@ table gives the share of tokens that fall back, measured and under the model, an
 The third part is the offset that the activations share: the norm of the mean activation against the
 mean norm of an activation, the share of the mean square norm that the mean explains, and the mean
 cosine similarity between an activation and the mean activation.
+
+With `batches`, the same statistics are also computed on that many new batches of 4096 tokens from
+the validation split, which the base model computes, and the last table gives their mean and range.
+This tests the tile model on batches that the SAE did not train on.
 """
 
 import math
@@ -77,16 +81,47 @@ def gini(counts: torch.Tensor) -> float:
     return float((2 * (ranks * ordered).sum() / (n * ordered.sum()) - (n + 1) / n).item())
 
 
-@torch.no_grad()
-def describe(shape) -> dict:
-    """Returns the selection, tile and offset statistics of the trained inputs of one SAE."""
-    inputs = trained.load(shape)
+# The columns of the table over new batches: the measured mean and range over the batches.
+BATCHES_TABLE = Table(
+    Column("shape", 15),
+    Column("batches", 7),
+    Column("fallback", 8, number(".2e")),
+    Column("max", 8, number(".2e")),
+    Column("model", 8, number(".2e")),
+    Column(">=2 pairs", 9, number(".2e")),
+    Column("min", 8, number(".2e")),
+    Column("max", 8, number(".2e")),
+    Column("model", 8, number(".2e")),
+    Column("max in tile", 11),
+    Column("gini", 5, number(".3f")),
+    Column("mean share", 10, number(".3f")),
+)
+# The base model fills a buffer of 8 x 8 contexts of 1024 tokens, smaller than in training, so that
+# the base model and the buffer fit on one GPU next to the SAE.
+BUFFER_BATCHES = 8
+
+
+def trained_sae(shape, inputs) -> TopKTrainingSAE:
     config = TopKTrainingSAEConfig(
         d_in=shape.d_in, d_sae=shape.d_sae, k=shape.k, dtype="float32", device="cuda"
     )
     sae = TopKTrainingSAE(config)
     inputs.load_into(sae)
-    activations = inputs.activations.cuda()
+    return sae
+
+
+@torch.no_grad()
+def describe(shape) -> dict:
+    """Returns the selection, tile and offset statistics of the trained inputs of one SAE."""
+    inputs = trained.load(shape)
+    sae = trained_sae(shape, inputs)
+    return {"shape": shape.name, **describe_batch(shape, sae, inputs.activations.cuda())}
+
+
+@torch.no_grad()
+def describe_batch(shape, sae: TopKTrainingSAE, activations: torch.Tensor) -> dict:
+    """Returns the selection, tile and offset statistics of one batch of raw activations."""
+    config = sae.cfg
     # The same selection as the training step: the processed input, and the pre-activations scaled by
     # the decoder norms if the config rescales them.
     sae_in = sae.process_sae_in(activations)
@@ -133,12 +168,73 @@ def describe(shape) -> dict:
         "mean_share": float(mean.norm() ** 2 / (norms**2).mean()),
         "mean_cosine": float(torch.nn.functional.cosine_similarity(activations, mean[None], dim=-1).mean()),
     }
-    return {"shape": shape.name, "selection": selection, "tiles": tile, "offset": offset}
+    return {"selection": selection, "tiles": tile, "offset": offset}
 
 
-def run_inputs_benchmark(shape_names: list[str], save: bool = True) -> Path | None:
+def validation_batches(shape, batches: int):
+    """
+    Yields `batches` batches of raw activations of the base model with this shape, from the
+    validation split, with the same hook, context and special-token handling as training.
+    """
+    from sae_lens.load_model import load_model
+    from sae_lens.training.activations_store import ActivationsStore
+
+    from fsae.train import TrainingSettings, build_runner_config, load_wikitext
+
+    settings = TrainingSettings(
+        model=trained.model_for(shape), log_to_wandb=False, n_batches_in_buffer=BUFFER_BATCHES
+    )
+    config = build_runner_config(settings)
+    config.use_cached_activations = False
+    config.cached_activations_path = None
+    model = load_model(
+        config.model_class_name,
+        config.model_name,
+        device="cuda",
+        model_from_pretrained_kwargs=config.model_from_pretrained_kwargs,
+        hook_names=[config.hook_name],
+    )
+    store = ActivationsStore.from_config(model, config, override_dataset=load_wikitext("validation"))
+    try:
+        for _ in range(batches):
+            yield store.next_batch().float().cuda()
+    finally:
+        del store, model
+        torch.cuda.empty_cache()
+
+
+def describe_new_batches(shape, batches: int) -> dict:
+    """Returns the statistics of each of `batches` new validation batches and their mean and range."""
+    sae = trained_sae(shape, trained.load(shape))
+    records = [describe_batch(shape, sae, batch) for batch in validation_batches(shape, batches)]
+    tiles = [record["tiles"] for record in records]
+
+    def over(part: str, key: str) -> dict:
+        values = [record[part][key] for record in records]
+        return {"mean": sum(values) / len(values), "min": min(values), "max": max(values)}
+
+    summary = {
+        "batches": len(records),
+        "fallback_share": over("tiles", "fallback_share"),
+        "model_fallback_share": tiles[0]["model_fallback_share"],
+        "pairs_at_least_2": over("tiles", "pairs_at_least_2"),
+        "model_pairs_at_least_2": tiles[0]["model_pairs_at_least_2"],
+        "pairs_at_least_keep": over("tiles", "pairs_at_least_keep"),
+        "model_pairs_at_least_keep": tiles[0]["model_pairs_at_least_keep"],
+        "largest_in_tile": max(tile["largest_in_tile"] for tile in tiles),
+        "gini": over("selection", "gini"),
+        "top_latent_token_share": over("selection", "top_latent_token_share"),
+        "mean_share": over("offset", "mean_share"),
+    }
+    return {"summary": summary, "batches": records}
+
+
+def run_inputs_benchmark(shape_names: list[str], save: bool = True, batches: int = 0) -> Path | None:
     shapes = resolve_shapes(shape_names)
     records = [describe(shape) for shape in shapes]
+    if batches > 0:
+        for shape, record in zip(shapes, records, strict=True):
+            record["new_batches"] = describe_new_batches(shape, batches)
     print("selection of the latents in the last training batch")
     print(SELECTION_TABLE.header())
     for record in records:
@@ -181,6 +277,27 @@ def run_inputs_benchmark(shape_names: list[str], save: bool = True) -> Path | No
                 record["shape"], o["mean_norm"], o["norm_mean"], o["mean_share"], o["mean_cosine"]
             )
         )
+    if batches > 0:
+        print(f"\ntop k per tile over {batches} new validation batches, mean and range, and the model")
+        print(BATCHES_TABLE.header())
+        for record in records:
+            b = record["new_batches"]["summary"]
+            print(
+                BATCHES_TABLE.row(
+                    record["shape"],
+                    b["batches"],
+                    b["fallback_share"]["mean"],
+                    b["fallback_share"]["max"],
+                    b["model_fallback_share"],
+                    b["pairs_at_least_2"]["mean"],
+                    b["pairs_at_least_2"]["min"],
+                    b["pairs_at_least_2"]["max"],
+                    b["model_pairs_at_least_2"],
+                    b["largest_in_tile"],
+                    b["gini"]["mean"],
+                    b["mean_share"]["mean"],
+                )
+            )
     if not save:
         return None
     path = save_run(
@@ -188,7 +305,7 @@ def run_inputs_benchmark(shape_names: list[str], save: bool = True) -> Path | No
         "inputs",
         collect_environment(),
         None,
-        {"shapes": [shape.name for shape in shapes]},
+        {"shapes": [shape.name for shape in shapes], "batches": batches},
         records,
     )
     print(f"\nwrote {path}")
