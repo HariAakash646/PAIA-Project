@@ -1,0 +1,259 @@
+{
+  "benchmark": "counters",
+  "environment": {
+    "timestamp": "2026-12-03T17:05:52+00:00",
+    "hostname": "ltrcgpu1",
+    "slurm_job_id": null,
+    "git_commit": "392c2f6563b5b6b165be88e6258471261750611e",
+    "git_dirty": true,
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "compute_capability": "8.9",
+    "gpu_memory_gib": 23.51,
+    "peak_bandwidth_gbs": 1008.1,
+    "driver": "575.57.08",
+    "cuda_runtime": "12.6",
+    "nvcc": "12.8",
+    "python": "3.12.12",
+    "torch": "2.14.1+cu126",
+    "triton": "3.8.0",
+    "sae_lens": "6.54.5"
+  },
+  "protocol": null,
+  "parameters": {
+    "backends": [
+      "openai",
+      "cuda"
+    ],
+    "index_dtype": "torch.int64",
+    "data": "trained",
+    "metrics": {
+      "dram_read_bytes": "dram__bytes_read.sum",
+      "dram_write_bytes": "dram__bytes_write.sum",
+      "l2_hit_rate": "lts__t_sector_hit_rate.pct",
+      "occupancy": "sm__warps_active.avg.pct_of_peak_sustained_active",
+      "duration": "gpu__time_duration.sum"
+    }
+  },
+  "records": [
+    {
+      "shape": {
+        "name": "d640-n20k-k32",
+        "d_in": 640,
+        "d_sae": 20480,
+        "k": 32,
+        "batch": 4096,
+        "base_model": "Gemma 3 270M"
+      },
+      "data": "trained",
+      "backend": "openai",
+      "bytes": {
+        "no_reuse": 347602944,
+        "compulsory": 41987584
+      },
+      "status": "ok",
+      "kernels": 2,
+      "dram_read_bytes": 31511552.0,
+      "dram_write_bytes": 0.0,
+      "duration": 8.310400000000001e-05,
+      "l2_hit_rate": 90.65688101655756,
+      "occupancy": 82.64400847131304,
+      "kernel_names": [
+        "void at::vectorized_elementwise_kernel<4, at::FillFunctor<float>, std::array<char *, 1>, 0>(int, T2, T3)",
+        "triton_sparse_dense_matmul_kernel"
+      ],
+      "dram_gbs": 379.1821332306507
+    },
+    {
+      "shape": {
+        "name": "d640-n20k-k32",
+        "d_in": 640,
+        "d_sae": 20480,
+        "k": 32,
+        "batch": 4096,
+        "base_model": "Gemma 3 270M"
+      },
+      "data": "trained",
+      "backend": "cuda",
+      "bytes": {
+        "no_reuse": 347602944,
+        "compulsory": 41987584
+      },
+      "status": "ok",
+      "kernels": 1,
+      "dram_read_bytes": 31508096.0,
+      "dram_write_bytes": 4480.0,
+      "duration": 7.2544e-05,
+      "l2_hit_rate": 89.76,
+      "occupancy": 84.84,
+      "kernel_names": [
+        "void sparse_decode_kernel<long, 4, 128>(const T1 *, const float *, const float *, float *, long, int, int)"
+      ],
+      "dram_gbs": 434.39258932509927
+    },
+    {
+      "shape": {
+        "name": "d1024-n32k-k32",
+        "d_in": 1024,
+        "d_sae": 32768,
+        "k": 32,
+        "batch": 4096,
+        "base_model": "Qwen3 0.6B"
+      },
+      "data": "trained",
+      "backend": "openai",
+      "bytes": {
+        "no_reuse": 555220992,
+        "compulsory": 62529536
+      },
+      "status": "ok",
+      "kernels": 2,
+      "dram_read_bytes": 45862912.0,
+      "dram_write_bytes": 371328.0,
+      "duration": 0.00013484800000000002,
+      "l2_hit_rate": 92.0734409112482,
+      "occupancy": 87.67336022781204,
+      "kernel_names": [
+        "void at::vectorized_elementwise_kernel<4, at::FillFunctor<float>, std::array<char *, 1>, 0>(int, T2, T3)",
+        "triton_sparse_dense_matmul_kernel"
+      ],
+      "dram_gbs": 342.86188894162314
+    },
+    {
+      "shape": {
+        "name": "d1024-n32k-k32",
+        "d_in": 1024,
+        "d_sae": 32768,
+        "k": 32,
+        "batch": 4096,
+        "base_model": "Qwen3 0.6B"
+      },
+      "data": "trained",
+      "backend": "cuda",
+      "bytes": {
+        "no_reuse": 555220992,
+        "compulsory": 62529536
+      },
+      "status": "ok",
+      "kernels": 1,
+      "dram_read_bytes": 45759360.0,
+      "dram_write_bytes": 1127168.0,
+      "duration": 0.00012156800000000001,
+      "l2_hit_rate": 91.33,
+      "occupancy": 86.87,
+      "kernel_names": [
+        "void sparse_decode_kernel<long, 4, 128>(const T1 *, const float *, const float *, float *, long, int, int)"
+      ],
+      "dram_gbs": 385.68149513029744
+    },
+    {
+      "shape": {
+        "name": "d1152-n36k-k32",
+        "d_in": 1152,
+        "d_sae": 36864,
+        "k": 32,
+        "batch": 4096,
+        "base_model": "Gemma 3 1B"
+      },
+      "data": "trained",
+      "backend": "openai",
+      "bytes": {
+        "no_reuse": 624427008,
+        "compulsory": 81950208
+      },
+      "status": "ok",
+      "kernels": 2,
+      "dram_read_bytes": 65281408.0,
+      "dram_write_bytes": 3303424.0,
+      "duration": 0.00014704000000000003,
+      "l2_hit_rate": 89.15425897714907,
+      "occupancy": 83.24764309031556,
+      "kernel_names": [
+        "void at::vectorized_elementwise_kernel<4, at::FillFunctor<float>, std::array<char *, 1>, 0>(int, T2, T3)",
+        "triton_sparse_dense_matmul_kernel"
+      ],
+      "dram_gbs": 466.43656147986934
+    },
+    {
+      "shape": {
+        "name": "d1152-n36k-k32",
+        "d_in": 1152,
+        "d_sae": 36864,
+        "k": 32,
+        "batch": 4096,
+        "base_model": "Gemma 3 1B"
+      },
+      "data": "trained",
+      "backend": "cuda",
+      "bytes": {
+        "no_reuse": 624427008,
+        "compulsory": 81950208
+      },
+      "status": "ok",
+      "kernels": 1,
+      "dram_read_bytes": 63082880.0,
+      "dram_write_bytes": 4429952.0,
+      "duration": 0.000129696,
+      "l2_hit_rate": 88.63,
+      "occupancy": 85.63,
+      "kernel_names": [
+        "void sparse_decode_kernel<long, 4, 128>(const T1 *, const float *, const float *, float *, long, int, int)"
+      ],
+      "dram_gbs": 520.5467554897607
+    },
+    {
+      "shape": {
+        "name": "d2048-n32k-k64",
+        "d_in": 2048,
+        "d_sae": 32768,
+        "k": 64,
+        "batch": 4096,
+        "base_model": "Qwen3 1.7B"
+      },
+      "data": "trained",
+      "backend": "openai",
+      "bytes": {
+        "no_reuse": 2184183808,
+        "compulsory": 186597376
+      },
+      "status": "ok",
+      "kernels": 2,
+      "dram_read_bytes": 327375232.0,
+      "dram_write_bytes": 24520832.0,
+      "duration": 0.000544576,
+      "l2_hit_rate": 85.12442002585499,
+      "occupancy": 79.77133740745094,
+      "kernel_names": [
+        "void at::vectorized_elementwise_kernel<4, at::FillFunctor<float>, std::array<char *, 1>, 0>(int, T2, T3)",
+        "triton_sparse_dense_matmul_kernel"
+      ],
+      "dram_gbs": 646.18357033729
+    },
+    {
+      "shape": {
+        "name": "d2048-n32k-k64",
+        "d_in": 2048,
+        "d_sae": 32768,
+        "k": 64,
+        "batch": 4096,
+        "base_model": "Qwen3 1.7B"
+      },
+      "data": "trained",
+      "backend": "cuda",
+      "bytes": {
+        "no_reuse": 2184183808,
+        "compulsory": 186597376
+      },
+      "status": "ok",
+      "kernels": 1,
+      "dram_read_bytes": 153065472.0,
+      "dram_write_bytes": 23352704.0,
+      "duration": 0.00047670400000000005,
+      "l2_hit_rate": 92.64,
+      "occupancy": 88.81,
+      "kernel_names": [
+        "void sparse_decode_kernel<long, 4, 128>(const T1 *, const float *, const float *, float *, long, int, int)"
+      ],
+      "dram_gbs": 370.07907632409206
+    }
+  ]
+}

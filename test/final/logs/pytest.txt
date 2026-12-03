@@ -1,0 +1,67 @@
+........................................................................ [  9%]
+........................................................................ [ 19%]
+........................................................................ [ 29%]
+........................................................................ [ 38%]
+........................................................................ [ 48%]
+......................................................ss........ss...... [ 58%]
+..ss........ss........ss........ss........ss....s...ss........ss........ [ 68%]
+.............................................................s.......... [ 77%]
+..........sss.....sss.....sss.....sss.....sss.....sss.....sss........... [ 87%]
+...............................F.F...................................... [ 97%]
+....................                                                     [100%]
+=================================== FAILURES ===================================
+________________ test_selection_matches_topk[one-token-triton] _________________
+
+backend = 'triton', sizes = (1, 640, 4096, 32)
+
+    @pytest.mark.parametrize("backend", backends("triton", "cuda", "cuda-threshold"))
+    @pytest.mark.parametrize("sizes", SHAPES.values(), ids=SHAPES.keys())
+    def test_selection_matches_topk(backend, sizes):
+        tokens, width, latents, k = sizes
+        x, weights, bias = inputs(tokens, width, latents)
+        threshold = kth_largest_quantile(x, weights, bias, k, 0.02)
+        selection = select(load_backend(backend), x, weights, bias, k, threshold)
+        check_selection(selection, x, weights, bias, k)
+>       assert selection.fallback < tokens
+E       AssertionError: assert 1 < 1
+E        +  where 1 = Selection(values=tensor([[3.5753, 2.3870, 2.8435, 2.8189, 2.4484, 2.9858, 2.8098, 2.3922, 2.4710,\n         2.3488, 2.5...3644, 3747, 3797, 3828, 3874, 3885, 1486]], device='cuda:0'), fallback=1, threshold=2.2840182781219482, auxiliary=None).fallback
+
+test/selection.py:109: AssertionError
+____________ test_selection_matches_topk[one-token-cuda-threshold] _____________
+
+backend = 'cuda-threshold', sizes = (1, 640, 4096, 32)
+
+    @pytest.mark.parametrize("backend", backends("triton", "cuda", "cuda-threshold"))
+    @pytest.mark.parametrize("sizes", SHAPES.values(), ids=SHAPES.keys())
+    def test_selection_matches_topk(backend, sizes):
+        tokens, width, latents, k = sizes
+        x, weights, bias = inputs(tokens, width, latents)
+        threshold = kth_largest_quantile(x, weights, bias, k, 0.02)
+        selection = select(load_backend(backend), x, weights, bias, k, threshold)
+        check_selection(selection, x, weights, bias, k)
+>       assert selection.fallback < tokens
+E       AssertionError: assert 1 < 1
+E        +  where 1 = Selection(values=tensor([[3.5753, 2.3870, 2.8435, 2.8189, 2.4484, 2.9858, 2.8098, 2.3922, 2.4710,\n         2.3488, 2.5...3644, 3747, 3797, 3828, 3874, 3885, 1486]], device='cuda:0'), fallback=1, threshold=2.2840182781219482, auxiliary=None).fallback
+
+test/selection.py:109: AssertionError
+=============================== warnings summary ===============================
+.venv/lib/python3.12/site-packages/_pytest/assertion/rewrite.py:188
+  /home/yajatr/PAA/Project/.venv/lib/python3.12/site-packages/_pytest/assertion/rewrite.py:188: DeprecationWarning: The 'utils' module has been deprecated. Please use 'transformer_lens.utilities' instead. Importing from utils.py will be removed in TransformerLens 4.0.
+    exec(co, module.__dict__)
+
+test/step.py::test_step_matches_sae_lens[no-auxk-triton]
+  /home/yajatr/PAA/Project/fsae/sae/training.py:189: UserWarning: Sparse invariant checks are implicitly disabled. Memory errors (e.g. SEGFAULT) will occur when operating on a sparse tensor which violates the invariants, but checks incur performance overhead. To silence this warning, explicitly opt in or out. See `torch.sparse.check_sparse_tensor_invariants.__doc__` for guidance.  (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/Context.cpp:848.)
+    features = torch.sparse_coo_tensor(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [9] test/decode.py:54: the torch backend only indexes with int64
+SKIPPED [9] test/decode.py:54: the openai backend only indexes with int64
+SKIPPED [1] test/decode.py:56: the OpenAI kernel does not compile for k = 0, because Triton rejects an empty arange
+SKIPPED [1] test/dot.py:123: requires two CUDA devices
+SKIPPED [7] test/scatter.py:79: the torch backend only indexes with int64
+SKIPPED [7] test/scatter.py:79: the openai backend only indexes with int64
+SKIPPED [7] test/scatter.py:79: the triton backend only indexes with int64
+FAILED test/selection.py::test_selection_matches_topk[one-token-triton] - Ass...
+FAILED test/selection.py::test_selection_matches_topk[one-token-cuda-threshold]
+2 failed, 697 passed, 41 skipped, 2 warnings in 19.01s
